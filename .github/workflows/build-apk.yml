@@ -41,11 +41,29 @@ jobs:
           npm install --no-audit --no-fund
           npx cap sync android
 
+      - name: Configure Gradle Maven Central mirror (avoid 429 rate limits)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/mirror.gradle
+          gradle.allprojects {
+            buildscript.repositories.all { repo ->
+              if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://repo.maven.apache.org")) {
+                repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+            repositories.all { repo ->
+              if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://repo.maven.apache.org")) {
+                repo.setUrl("https://maven-central.storage-download.googleapis.com/maven2/")
+              }
+            }
+          }
+          EOF
+
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --max-workers=2
 
       - name: Stage DokkaebiTravel.apk
         run: |
