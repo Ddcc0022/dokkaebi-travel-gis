@@ -1,0 +1,14 @@
+{
+  "name": "dokkaebi-travel-gis",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "He thong toi uu hoa lich trinh ca nhan & Real GIS Nha Trang (Desktop + Web + Mobile PWA + Supabase)",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node api/local_server.mjs",
+    "test:api": "node api/test_node_api.mjs"
+  }
+}

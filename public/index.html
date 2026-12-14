@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f2942" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Dokkaebi Travel — Nha Trang Maritime Studio &amp; GIS Workbench</title>
+  <link rel="icon" href="/assets/dokkaebi.ico" />
+  <link rel="apple-touch-icon" href="/assets/logo.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/assets/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/mobile.css" />
+</head>
+<body>
+  <div id="root"></div>
+  <div id="modalRoot"></div>
+  <div id="printArea" class="hidden"></div>
+  <div id="toastRoot" class="toast-stack"></div>
+
+  <script src="/assets/leaflet/leaflet.js"></script>
+  <script src="/app.js"></script>
+  <script src="/views_admin.js"></script>
+  <script src="/views_crm_cat.js"></script>
+  <script src="/gis_workbench.js"></script>
+  <script src="/views_itin_map_stats.js"></script>
+  <script src="/mobile.js"></script>
+  <script>
+    if (
+      "serviceWorker" in navigator &&
+      (location.protocol === "https:" ||
+        location.hostname === "localhost" ||
+        location.hostname === "127.0.0.1")
+    ) {
+      window.addEventListener("load", function () {
+        navigator.serviceWorker.register("/sw.js").catch(function () {});
+      });
+    }
+    bootApp();
+  </script>
+</body>
+</html>

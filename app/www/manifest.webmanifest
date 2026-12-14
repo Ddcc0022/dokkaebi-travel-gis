@@ -1,0 +1,25 @@
+{
+  "name": "Dokkaebi Travel — Nha Trang GIS Studio",
+  "short_name": "Dokkaebi GIS",
+  "description": "Hệ thống tối ưu hóa lịch trình du lịch cá nhân & Real GIS TP. Nha Trang",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f2942",
+  "theme_color": "#0f2942",
+  "icons": [
+    {
+      "src": "/assets/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

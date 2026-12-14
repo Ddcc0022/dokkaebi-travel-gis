@@ -1,0 +1,16 @@
+﻿HƯỚNG DẪN CÀI ĐẶT PHẦN MỀM DOKKAEBI TRAVEL (BẢN ĐỘC LẬP)
+=============================================================
+
+• Không cần cài đặt Microsoft Access, Office hay Python.
+• Chạy trực tiếp trên Windows 10 / Windows 11 (64-bit).
+
+Cách cài đặt:
+1. Nháy đúp chạy tệp: DokkaebiTravel_Setup.exe
+   (Nếu Windows SmartScreen hỏi, bấm 'More info' -> 'Run anyway').
+2. Bấm nút 'Cài đặt ngay' để tự động cài đặt phần mềm và tạo biểu tượng ngoài Desktop.
+3. Mở biểu tượng 'Dokkaebi Travel' ngoài màn hình Desktop để sử dụng!
+
+Tài khoản đăng nhập thử nghiệm:
+  - Quản trị viên : admin / admin123
+  - Nhân viên     : nhanvien / 123456
+  - Khách hàng    : khachhang / 123456

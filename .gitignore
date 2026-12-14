@@ -1,0 +1,22 @@
+# Build & local caches
+__pycache__/
+*.pyc
+installer/_stage/
+_test_console.exe
+*.tmp
+~$*.docx
+*.laccdb
+*.ldb
+*.log
+
+# Node & Vercel local artifacts
+node_modules/
+.vercel/
+.env
+.env.local
+.env*.local
+
+# Temporary screenshots / exports
+_*.png
+_*.pdf
+Backup/DokkaebiBackup_2*.accdb

@@ -1,0 +1,96 @@
+-- ============================================================================
+-- SCRIPT SQL DDL XUAT TU MO HINH PDM (PowerDesigner 16.7 -> Microsoft Access)
+-- De tai: He thong toi uu hoa lich trinh ca nhan - Cong ty TNHH Dokkaebi Travel
+-- Nguon : Project_BT_Nhom1/ERD.pdm (11 bang, 10 khoa ngoai)
+-- ============================================================================
+
+CREATE TABLE LoaiKH (
+    MaLoaiKH TEXT(20) NOT NULL CONSTRAINT PK_LoaiKH PRIMARY KEY,
+    TenLoaiKH TEXT(50)
+);
+
+CREATE TABLE LoaiNV (
+    MaLoaiNV TEXT(20) NOT NULL CONSTRAINT PK_LoaiNV PRIMARY KEY,
+    TenLoaiNV TEXT(50)
+);
+
+CREATE TABLE XaPhuong (
+    MaXP TEXT(20) NOT NULL CONSTRAINT PK_XaPhuong PRIMARY KEY,
+    TenXP TEXT(50),
+    ShapeXP TEXT(50)
+);
+
+CREATE TABLE LoaiDDDV (
+    MaLoaiDDDV TEXT(20) NOT NULL CONSTRAINT PK_LoaiDDDV PRIMARY KEY,
+    TenLoaiDDDV TEXT(50),
+    ThoiLuongThamQuan TEXT(20)
+);
+
+CREATE TABLE LoaiDVDK (
+    MaLoaiDVDK TEXT(20) NOT NULL CONSTRAINT PK_LoaiDVDK PRIMARY KEY,
+    TenLoaiDVDK TEXT(50),
+    ChiPhi LONG
+);
+
+CREATE TABLE KhachHang (
+    MaKH TEXT(20) NOT NULL CONSTRAINT PK_KhachHang PRIMARY KEY,
+    MaLoaiKH TEXT(20) NOT NULL,
+    HoKH TEXT(50),
+    TenKH TEXT(50),
+    NgaySinh DATETIME,
+    DiaChi TEXT(50),
+    SDT TEXT(20),
+    GioiTinh TEXT(10),
+    Gmail TEXT(50),
+    CONSTRAINT FK_KhachHang_LoaiKH FOREIGN KEY (MaLoaiKH) REFERENCES LoaiKH(MaLoaiKH)
+);
+
+CREATE TABLE NhanVien (
+    MaNV TEXT(20) NOT NULL CONSTRAINT PK_NhanVien PRIMARY KEY,
+    MaLoaiNV TEXT(20) NOT NULL,
+    HoNV TEXT(50),
+    TenNV TEXT(50),
+    CONSTRAINT FK_NhanVien_LoaiNV FOREIGN KEY (MaLoaiNV) REFERENCES LoaiNV(MaLoaiNV)
+);
+
+CREATE TABLE DiemDenDichVu (
+    MaDDDV TEXT(20) NOT NULL CONSTRAINT PK_DiemDenDichVu PRIMARY KEY,
+    MaLoaiDDDV TEXT(20) NOT NULL,
+    MaXP TEXT(20) NOT NULL,
+    TenDDDV TEXT(50),
+    GioMo DATETIME,
+    GioDong DATETIME,
+    ShapeDDDV TEXT(50),
+    CONSTRAINT FK_DDDV_LoaiDDDV FOREIGN KEY (MaLoaiDDDV) REFERENCES LoaiDDDV(MaLoaiDDDV),
+    CONSTRAINT FK_DDDV_XaPhuong FOREIGN KEY (MaXP) REFERENCES XaPhuong(MaXP)
+);
+
+CREATE TABLE DVDiKem (
+    MaDVDK TEXT(20) NOT NULL CONSTRAINT PK_DVDiKem PRIMARY KEY,
+    MaXP TEXT(20) NOT NULL,
+    MaLoaiDVDK TEXT(20) NOT NULL,
+    TenDVDK TEXT(50),
+    ShapeDVDK TEXT(50),
+    CONSTRAINT FK_DVDK_XaPhuong FOREIGN KEY (MaXP) REFERENCES XaPhuong(MaXP),
+    CONSTRAINT FK_DVDK_LoaiDVDK FOREIGN KEY (MaLoaiDVDK) REFERENCES LoaiDVDK(MaLoaiDVDK)
+);
+
+CREATE TABLE LichTrinh (
+    MaLT TEXT(20) NOT NULL CONSTRAINT PK_LichTrinh PRIMARY KEY,
+    MaNV TEXT(20) NOT NULL,
+    MaKH TEXT(20) NOT NULL,
+    NgayBD DATETIME,
+    NgayKT DATETIME,
+    QuangDuong DOUBLE,
+    ShapeLT TEXT(50),
+    CONSTRAINT FK_LichTrinh_NhanVien FOREIGN KEY (MaNV) REFERENCES NhanVien(MaNV),
+    CONSTRAINT FK_LichTrinh_KhachHang FOREIGN KEY (MaKH) REFERENCES KhachHang(MaKH)
+);
+
+CREATE TABLE ChiTietLichTrinh (
+    MaDDDV TEXT(20) NOT NULL,
+    MaLT TEXT(20) NOT NULL,
+    CONSTRAINT PK_ChiTietLichTrinh PRIMARY KEY (MaDDDV, MaLT),
+    CONSTRAINT FK_CTLT_DiemDen FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu(MaDDDV),
+    CONSTRAINT FK_CTLT_LichTrinh FOREIGN KEY (MaLT) REFERENCES LichTrinh(MaLT)
+);

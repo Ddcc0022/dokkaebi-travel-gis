@@ -1,0 +1,926 @@
+import { ApiError, generateNextCode, getDb } from "./_db.mjs";
+import {
+  buildGisExport,
+  computePolygonCentroid,
+  formatPointWkt,
+  gisBuffer,
+  gisLocate,
+  gisMeasure,
+  gisWard,
+  haversineKm,
+  isValidNhaTrangCoord,
+  loadGisDataset,
+  parsePolygonRing,
+  parseWktLineString,
+  roundN,
+  toNum,
+  tryParsePointWkt,
+} from "./_gis_engine.mjs";
+import {
+  appendRoutedLeg,
+  diffDaysInclusive,
+  enrichItineraryStops,
+  formatMoney,
+  kcDuong,
+  minToTime,
+  optimizeDraftItinerary,
+  shortestPath,
+  timeToMin,
+} from "./_algorithms.mjs";
+import * as svc from "./_service.mjs";
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    if (req.body && typeof req.body === "object") return resolve(req.body);
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+    });
+    req.on("end", () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+function sendJson(res, status, obj, extraHeaders = {}) {
+  const payload = JSON.stringify(obj);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+function cookieHeader(token, maxAge = 86400 * 7) {
+  const sec = process.env.VERCEL ? "; Secure" : "";
+  return `dkt_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${sec}`;
+}
+
+function qGet(q, k) {
+  return q.get(k) || "";
+}
+
+function pick(obj, ...keys) {
+  if (!obj) return undefined;
+  const lm = {};
+  for (const [k, v] of Object.entries(obj)) lm[k.toLowerCase()] = v;
+  for (const k of keys) {
+    if (obj[k] !== undefined) return obj[k];
+    if (lm[k.toLowerCase()] !== undefined) return lm[k.toLowerCase()];
+  }
+  return undefined;
+}
+
+function sVal(obj, ...keys) {
+  const v = pick(obj, ...keys);
+  return v === null || v === undefined ? "" : String(v).trim();
+}
+
+export default async function handler(req, res) {
+  const db = getDb();
+  let sess = svc.parseCookieSession(req);
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const method = (req.method || "GET").toUpperCase();
+  const q = url.searchParams;
+  const body = method === "GET" || method === "HEAD" ? {} : await readJsonBody(req);
+
+  try {
+    // 1. Auth & Session
+    if ((path === "/api/me" || path === "/api/session") && method === "GET") {
+      const user = svc.toPublicUser(sess);
+      return sendJson(res, 200, { ok: true, user, data: { ...user, user } });
+    }
+    if (path === "/api/login" && method === "POST") {
+      const ident = sVal(body, "identifier", "username");
+      const out = await svc.login(db, ident);
+      const token = svc.signSessionCookie(out._cookie);
+      return sendJson(res, 200, { ok: true, user: out.user, data: { ...out.user, user: out.user } }, { "Set-Cookie": cookieHeader(token) });
+    }
+    if (path === "/api/guest" && method === "POST") {
+      const out = svc.guestLogin();
+      const token = svc.signSessionCookie(out._cookie);
+      return sendJson(res, 200, { ok: true, user: out.user, data: { ...out.user, user: out.user } }, { "Set-Cookie": cookieHeader(token) });
+    }
+    if (path === "/api/logout" && method === "POST") {
+      const empty = svc.toPublicUser(null);
+      return sendJson(res, 200, { ok: true, user: empty, data: { ...empty, user: empty } }, { "Set-Cookie": cookieHeader("", 0) });
+    }
+    if (path === "/api/register" && method === "POST") {
+      const data = await svc.saveCustomer(db, sess, body, true);
+      return sendJson(res, 200, { ok: true, data });
+    }
+
+    // 2. Dashboard & Lookups & Help & Backups
+    if (path === "/api/lookups" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getLookups(db, sess) });
+    }
+    if (path === "/api/backups" && method === "GET") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xem danh sách sao lưu.", 403);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          mode: db.kind || "sqlite",
+          backups: [],
+          message: "Phiên bản Cloud (Supabase PostgreSQL / Serverless SQLite) quản lý sao lưu tự động trên nền tảng đám mây.",
+        },
+      });
+    }
+    if ((path === "/api/backup" || path === "/api/restore") && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được thực hiện thao tác sao lưu.", 403);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          message: "Phiên bản Cloud sử dụng Point-in-Time Recovery / Snapshot tự động của Supabase & Vercel; tệp .db/.accdb được sao lưu trực tiếp trên bản Desktop.",
+        },
+      });
+    }
+    if (path === "/api/dashboard" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getDashboard(db, sess) });
+    }
+    if (path === "/api/help" && method === "GET") {
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          schema: "11 bảng (54 cột) — 11 khóa ngoại — 15 RBTV (R1–R15)",
+          sampleLogins: [
+            { role: "Quản trị viên (Admin)", id: "NV01", name: "Nguyễn Văn An" },
+            { role: "Nhân viên tư vấn", id: "NV02", name: "Trần Thị Bích" },
+            { role: "Khách hàng thành viên", id: "KH001 / jihoon.park@gmail.com / 01012345001", name: "Park Ji-hoon" },
+          ],
+        },
+      });
+    }
+
+    // 3. Users / Staff Management (Admin only)
+    if ((path === "/api/users" || path === "/api/accounts") && method === "GET") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xem quản lý tài khoản.", 403);
+      const [nvs, lnv, khs, lkh, lts] = await Promise.all([
+        db.selectAll("NhanVien", "MaNV"),
+        db.selectAll("LoaiNV", "MaLoaiNV"),
+        db.selectAll("KhachHang", "MaKH"),
+        db.selectAll("LoaiKH", "MaLoaiKH"),
+        db.selectAll("LichTrinh"),
+      ]);
+      const lnvMap = Object.fromEntries(lnv.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
+      const lkhMap = Object.fromEntries(lkh.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          staff: nvs.map((n) => ({
+            ...n,
+            HoTen: `${n.HoNV} ${n.TenNV}`.trim(),
+            TenLoaiNV: lnvMap[n.MaLoaiNV] || n.MaLoaiNV,
+            VaiTro: n.MaLoaiNV === "LNV01" || String(lnvMap[n.MaLoaiNV] || "").toLowerCase().includes("quản trị") ? "Quản trị viên" : "Nhân viên",
+            SoLichTrinh: lts.filter((l) => l.MaNV === n.MaNV).length,
+          })),
+          customers: khs.map((k) => ({
+            ...k,
+            HoTen: `${k.HoKH} ${k.TenKH}`.trim(),
+            TenLoaiKH: lkhMap[k.MaLoaiKH] || k.MaLoaiKH,
+            SoLichTrinh: lts.filter((l) => l.MaKH === k.MaKH).length,
+          })),
+        },
+      });
+    }
+    if ((path === "/api/users" || path === "/api/users/save" || path === "/api/accounts/save") && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được cập nhật nhân viên.", 403);
+      const isNew = Boolean(pick(body, "isNew"));
+      let maNV = sVal(body, "MaNV");
+      if (!maNV && isNew) maNV = await generateNextCode(db, "NhanVien", "MaNV", "NV", 2);
+      const maLoai = sVal(body, "MaLoaiNV");
+      const ho = sVal(body, "HoNV");
+      const ten = sVal(body, "TenNV");
+      if (!maNV || !maLoai || !ho || !ten) throw new ApiError("Vui lòng nhập đủ MaNV, LoaiNV, Họ và Tên nhân viên.", 400);
+      if (!(await db.selectOne("LoaiNV", { MaLoaiNV: maLoai }))) throw new ApiError(`Loại nhân viên [${maLoai}] không tồn tại!`, 400);
+      const row = { MaNV: maNV, MaLoaiNV: maLoai, HoNV: ho, TenNV: ten };
+      const ex = await db.selectOne("NhanVien", { MaNV: maNV });
+      if (ex && !isNew) await db.updateWhere("NhanVien", { MaNV: maNV }, row);
+      else await db.insert("NhanVien", row);
+      return sendJson(res, 200, { ok: true, data: { message: `Đã lưu nhân viên ${maNV}.`, MaNV: maNV } });
+    }
+    if ((path === "/api/users/delete" && method === "POST") || (path.startsWith("/api/users/") && method === "DELETE")) {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa nhân viên.", 403);
+      const id = path === "/api/users/delete" ? sVal(body, "MaNV", "id") : decodeURIComponent(path.slice("/api/users/".length));
+      if (id === sess.maNV) throw new ApiError("Không thể xóa tài khoản đang đăng nhập.", 400);
+      await db.deleteWhere("NhanVien", { MaNV: id });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa nhân viên ${id}.` } });
+    }
+
+    // 4. Destinations, Partners, Wards
+    if (path === "/api/destinations" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getDestinations(db, Object.fromEntries(q)) });
+    }
+    if ((path === "/api/destinations" || path === "/api/destinations/save") && method === "POST") {
+      return sendJson(res, 200, { ok: true, data: await svc.saveDestination(db, sess, body) });
+    }
+    if (path.startsWith("/api/destinations/") && path.endsWith("/history") && method === "GET") {
+      const id = decodeURIComponent(path.slice("/api/destinations/".length, -"/history".length));
+      const [cts, lts] = await Promise.all([db.selectWhere("ChiTietLichTrinh", { MaDDDV: id }), db.selectAll("LichTrinh")]);
+      const ltMap = Object.fromEntries(lts.map((l) => [l.MaLT, l]));
+      return sendJson(res, 200, { ok: true, data: cts.map((c) => ({ ...c, ...(ltMap[c.MaLT] || {}) })) });
+    }
+    if ((path === "/api/destinations/delete" && method === "POST") || (path.startsWith("/api/destinations/") && method === "DELETE")) {
+      if (sess.role !== "Quản trị viên" && sess.role !== "Nhân viên") throw new ApiError("Không có quyền xóa điểm đến.", 403);
+      const id = path === "/api/destinations/delete" ? sVal(body, "MaDDDV", "id") : decodeURIComponent(path.slice("/api/destinations/".length));
+      await db.deleteWhere("DiemDenDichVu", { MaDDDV: id });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa điểm đến ${id}.` } });
+    }
+
+    if (path === "/api/partners" && method === "GET") {
+      const ds = await loadGisDataset(db);
+      return sendJson(res, 200, { ok: true, data: ds.partners });
+    }
+    if ((path === "/api/partners" || path === "/api/partners/save") && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được cập nhật đối tác dịch vụ.", 403);
+      const isNew = Boolean(pick(body, "isNew"));
+      let ma = sVal(body, "MaDVDK");
+      if (!ma && isNew) ma = await generateNextCode(db, "DVDiKem", "MaDVDK", "DV", 2);
+      const ten = sVal(body, "TenDVDK");
+      const maXP = sVal(body, "MaXP");
+      const maLoai = sVal(body, "MaLoaiDVDK");
+      let shape = sVal(body, "ShapeDVDK");
+      if (!shape && pick(body, "ViDo") !== undefined && pick(body, "KinhDo") !== undefined) {
+        shape = formatPointWkt(toNum(pick(body, "ViDo")), toNum(pick(body, "KinhDo")));
+      }
+      const pt = tryParsePointWkt(shape);
+      if (!pt || !isValidNhaTrangCoord(pt.lat, pt.lng)) throw new ApiError("R9: ShapeDVDK của dịch vụ đi kèm phải đúng WKT POINT trong TP. Nha Trang!", 400);
+      const row = { MaDVDK: ma, MaXP: maXP, MaLoaiDVDK: maLoai, TenDVDK: ten, ShapeDVDK: formatPointWkt(pt.lat, pt.lng) };
+      const ex = await db.selectOne("DVDiKem", { MaDVDK: ma });
+      if (ex && !isNew) await db.updateWhere("DVDiKem", { MaDVDK: ma }, row);
+      else await db.insert("DVDiKem", row);
+      return sendJson(res, 200, { ok: true, data: { message: `Đã lưu đối tác ${ma}.`, MaDVDK: ma } });
+    }
+    if ((path === "/api/partners/delete" && method === "POST") || (path.startsWith("/api/partners/") && method === "DELETE")) {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa đối tác.", 403);
+      const id = path === "/api/partners/delete" ? sVal(body, "MaDVDK", "id") : decodeURIComponent(path.slice("/api/partners/".length));
+      await db.deleteWhere("DVDiKem", { MaDVDK: id });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa đối tác ${id}.` } });
+    }
+
+    if (path === "/api/wards" && method === "GET") {
+      const ds = await loadGisDataset(db);
+      return sendJson(res, 200, { ok: true, data: ds.wards.map(({ ring, ...r }) => r) });
+    }
+    if ((path === "/api/wards" || path === "/api/wards/save") && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được cập nhật Xã/Phường.", 403);
+      const ma = sVal(body, "MaXP");
+      const ten = sVal(body, "TenXP");
+      const shape = sVal(body, "ShapeXP");
+      const ring = parsePolygonRing(shape);
+      if (ring.length < 4) throw new ApiError("R10: Hình học POLYGON của Xã/Phường phải có tối thiểu 4 đỉnh tọa độ!", 400);
+      const ex = await db.selectOne("XaPhuong", { MaXP: ma });
+      if (ex) await db.updateWhere("XaPhuong", { MaXP: ma }, { MaXP: ma, TenXP: ten, ShapeXP: shape });
+      else await db.insert("XaPhuong", { MaXP: ma, TenXP: ten, ShapeXP: shape });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã lưu Xã/Phường ${ma}.` } });
+    }
+
+    // 5. Customers
+    if (path === "/api/customers" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getCustomers(db, sess, Object.fromEntries(q)) });
+    }
+    if ((path === "/api/customers" || path === "/api/customers/save") && method === "POST") {
+      return sendJson(res, 200, { ok: true, data: await svc.saveCustomer(db, sess, body, false) });
+    }
+    if ((path === "/api/customers/extend" || path === "/api/customers/extend-membership") && method === "POST") {
+      return sendJson(res, 200, { ok: true, data: await svc.extendMembership(db, sess, body) });
+    }
+    if ((path === "/api/customers/delete" && method === "POST") || (path.startsWith("/api/customers/") && method === "DELETE")) {
+      if (sess.role !== "Quản trị viên" && sess.role !== "Nhân viên") throw new ApiError("Không có quyền xóa khách hàng.", 403);
+      const id = path === "/api/customers/delete" ? sVal(body, "MaKH", "id") : decodeURIComponent(path.slice("/api/customers/".length));
+      await db.deleteWhere("KhachHang", { MaKH: id });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa khách hàng ${id}.` } });
+    }
+    if (path.startsWith("/api/customers/") && method === "GET") {
+      const id = path.endsWith("/detail")
+        ? decodeURIComponent(path.slice("/api/customers/".length, -"/detail".length))
+        : decodeURIComponent(path.slice("/api/customers/".length));
+      return sendJson(res, 200, { ok: true, data: await svc.getCustomerDetail(db, sess, id) });
+    }
+
+    // 6. Catalogs
+    if (path.startsWith("/api/catalog/") && method === "GET") {
+      const tbl = path.slice("/api/catalog/".length);
+      if (tbl === "DVDiKem") return sendJson(res, 200, { ok: true, data: (await loadGisDataset(db)).partners });
+      if (tbl === "XaPhuong") return sendJson(res, 200, { ok: true, data: (await loadGisDataset(db)).wards.map(({ ring, ...r }) => r) });
+      if (tbl === "NhanVien") {
+        const [nvs, lnv, lts] = await Promise.all([db.selectAll("NhanVien", "MaNV"), db.selectAll("LoaiNV"), db.selectAll("LichTrinh")]);
+        const lm = Object.fromEntries(lnv.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
+        return sendJson(res, 200, {
+          ok: true,
+          data: nvs.map((n) => ({
+            ...n,
+            HoTen: `${n.HoNV} ${n.TenNV}`.trim(),
+            TenLoaiNV: lm[n.MaLoaiNV] || n.MaLoaiNV,
+            VaiTro: n.MaLoaiNV === "LNV01" ? "Quản trị viên" : "Nhân viên",
+            SoLichTrinh: lts.filter((l) => l.MaNV === n.MaNV).length,
+          })),
+        });
+      }
+      return sendJson(res, 200, { ok: true, data: await db.selectAll(tbl) });
+    }
+    if (path.startsWith("/api/catalog/") && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được chỉnh sửa danh mục nền tảng.", 403);
+      const isDel = path.endsWith("/delete");
+      const isSave = path.endsWith("/save");
+      const tbl = path.slice("/api/catalog/".length, isDel ? -"/delete".length : isSave ? -"/save".length : undefined);
+      const pkMap = {
+        XaPhuong: "MaXP", LoaiDDDV: "MaLoaiDDDV", DVDiKem: "MaDVDK", LoaiDVDK: "MaLoaiDVDK",
+        NhanVien: "MaNV", LoaiNV: "MaLoaiNV", LoaiKH: "MaLoaiKH",
+      };
+      const pk = pkMap[tbl];
+      if (!pk) throw new ApiError(`Bảng danh mục [${tbl}] không hợp lệ.`, 404);
+      if (isDel) {
+        const id = sVal(body, "id", pk);
+        await db.deleteWhere(tbl, { [pk]: id });
+        return sendJson(res, 200, { ok: true, data: { message: `Đã xóa ${id} khỏi ${tbl}.` } });
+      }
+      if (tbl === "LoaiDDDV" && toNum(pick(body, "ThoiLuongThamQuan"), 0) <= 0) {
+        throw new ApiError("R8: Thời lượng tham quan phải > 0 phút!", 400);
+      }
+      if (tbl === "LoaiDVDK" && toNum(pick(body, "ChiPhi"), -1) < 0) {
+        throw new ApiError("R4: Chi phí dịch vụ đi kèm phải >= 0!", 400);
+      }
+      const id = sVal(body, pk);
+      const clean = { ...body };
+      delete clean.isNew;
+      delete clean.HoTen;
+      delete clean.TenLoaiNV;
+      delete clean.VaiTro;
+      delete clean.SoLichTrinh;
+      delete clean.TenXP;
+      delete clean.TenLoaiDVDK;
+      delete clean.ChiPhi_display;
+      delete clean.ViDo;
+      delete clean.KinhDo;
+      delete clean.TamViDo;
+      delete clean.TamKinhDo;
+      delete clean.SoDDDV;
+      delete clean.SoDVDK;
+      delete clean.areaKm2;
+      delete clean.perimeterKm;
+      delete clean.densityPerKm2;
+      delete clean.vertexCount;
+      if (tbl !== "LoaiDVDK") delete clean.ChiPhi;
+      const ex = await db.selectOne(tbl, { [pk]: id });
+      if (ex) await db.updateWhere(tbl, { [pk]: id }, clean);
+      else await db.insert(tbl, clean);
+      return sendJson(res, 200, { ok: true, data: { message: `Đã lưu ${tbl} (${id}).` } });
+    }
+
+    // 7. Itineraries & Optimization & Services & Incidents
+    if (path === "/api/itineraries" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getItineraries(db, sess, Object.fromEntries(q)) });
+    }
+    if (path === "/api/itineraries/next-code" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: { nextCode: await generateNextCode(db, "LichTrinh", "MaLT", "LT", 3) } });
+    }
+    if ((path === "/api/itineraries" || path === "/api/itineraries/save") && method === "POST") {
+      return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, body) });
+    }
+    if (
+      (path === "/api/itineraries/optimize" ||
+        path === "/api/itineraries/preview/optimize" ||
+        path === "/api/itineraries/preview/recalc" ||
+        path === "/api/itineraries/preview/confirm" ||
+        path === "/api/itineraries/preview/auto-pick") &&
+      method === "POST"
+    ) {
+      const ds = await loadGisDataset(db);
+      const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+      const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+      const hdr = body.itinerary && typeof body.itinerary === "object" ? body.itinerary : body;
+      const header = {
+        NgayBD: sVal(hdr, "NgayBD") || new Date().toISOString().slice(0, 10),
+        NgayKT: sVal(hdr, "NgayKT") || new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+      };
+      const rawItems = Array.isArray(body.stops) ? body.stops : Array.isArray(body.items) ? body.items : [];
+
+      let resData;
+      if (path.endsWith("/auto-pick")) {
+        const soDiemNgay = Math.max(1, Math.min(6, parseInt(pick(body, "soDiemNgay", "limit") ?? 3, 10) || 3));
+        const nDays = diffDaysInclusive(header.NgayBD, header.NgayKT);
+        const desired = Math.min(ds.destinations.length, Math.max(2, soDiemNgay * nDays));
+        const usedIds = new Set(rawItems.map((x) => sVal(x, "MaDDDV")));
+        const cat = sVal(body, "MaLoaiDDDV", "loai");
+        const extra = ds.destinations
+          .filter((d) => !usedIds.has(d.MaDDDV) && (!cat || d.MaLoaiDDDV === cat))
+          .slice(0, Math.max(0, desired - rawItems.length))
+          .map((d) => ({ MaDDDV: d.MaDDDV, SoLuongVeDDDV: 1 }));
+        const combined = [...rawItems, ...extra];
+        resData = optimizeDraftItinerary(header, combined, ddMap, dvMap);
+        resData.added = extra.length;
+      } else if (path.endsWith("/recalc")) {
+        const enriched = enrichItineraryStops(rawItems, ddMap, dvMap);
+        let totalKm = 0;
+        let pLat = 12.2451;
+        let pLng = 109.1943;
+        const linePts = [`${roundN(pLng, 4)} ${roundN(pLat, 4)}`];
+        for (const st of enriched) {
+          totalKm += kcDuong(pLat, pLng, st.ViDo, st.KinhDo);
+          pLat = st.ViDo;
+          pLng = st.KinhDo;
+          linePts.push(`${roundN(st.KinhDo, 4)} ${roundN(st.ViDo, 4)}`);
+        }
+        const quangDuong = roundN(totalKm, 2);
+        const shapeLt = linePts.length >= 2 ? `LINESTRING(${linePts.join(", ")})` : "";
+        resData = { message: "Đã tính lại chi phí & quãng đường.", QuangDuong: quangDuong, ShapeLT: shapeLt, items: enriched };
+      } else {
+        resData = optimizeDraftItinerary(header, rawItems, ddMap, dvMap);
+      }
+
+      const items = resData.items || [];
+      const tongTienVe = items.reduce((s, x) => s + (x.ThanhTienVe || 0), 0);
+      const tongTienDVDK = items.reduce((s, x) => s + (x.ThanhTienDVDK || 0), 0);
+      const tongChiPhi = tongTienVe + tongTienDVDK;
+      const tongTg = items.reduce((s, x) => s + (x.ThoiLuongThamQuan || 60), 0);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          ...resData,
+          stops: items,
+          quangDuong: resData.QuangDuong,
+          shapeLT: resData.ShapeLT,
+          TongTienVe: tongTienVe,
+          tongTienVe,
+          TongTienDVDK: tongTienDVDK,
+          tongTienDVDK,
+          TongChiPhi: tongChiPhi,
+          tongChiPhi,
+          TongThoiGianThamQuan: tongTg,
+        },
+      });
+    }
+    if (path === "/api/itineraries/preview/conflicts" && method === "POST") {
+      const ds = await loadGisDataset(db);
+      const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+      const hdr = body.itinerary && typeof body.itinerary === "object" ? body.itinerary : body;
+      const ngayBD = sVal(hdr, "NgayBD");
+      const ngayKT = sVal(hdr, "NgayKT");
+      const items = Array.isArray(body.stops) ? body.stops : Array.isArray(body.items) ? body.items : [];
+      const issues = [];
+      for (const it of items) {
+        const d = ddMap[it.MaDDDV];
+        if (!d) continue;
+        if (it.NgayThamQuan && ngayBD && ngayKT && (it.NgayThamQuan < ngayBD || it.NgayThamQuan > ngayKT)) {
+          issues.push(`${d.TenDDDV}: Ngày ${it.NgayThamQuan} nằm ngoài [${ngayBD}, ${ngayKT}] (R12).`);
+        }
+        if (it.GioDen && (it.GioDen < d.GioMo || it.GioDen > d.GioDong)) {
+          issues.push(`${d.TenDDDV}: Giờ đến ${it.GioDen} ngoài khung [${d.GioMo}–${d.GioDong}] (R12).`);
+        }
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          valid: issues.length === 0,
+          hasConflict: issues.length > 0,
+          warnings: issues,
+          issues,
+          message: issues.length ? issues.join("\n") : "Không phát hiện xung đột ngày hoặc khung giờ mở cửa (R12).",
+        },
+      });
+    }
+    if ((path === "/api/itineraries/preview/suggest-services" || path === "/api/itineraries/preview/service-suggestions") && method === "POST") {
+      const ds = await loadGisDataset(db);
+      const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+      const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+      const rawItems = Array.isArray(body.stops) ? body.stops : Array.isArray(body.items) ? body.items : [];
+      const stops = enrichItineraryStops(rawItems, ddMap, dvMap);
+      const scope = sVal(body, "scope").toUpperCase() || "XP";
+      const type = sVal(body, "type");
+      const wardSet = new Set(stops.map((s) => s.MaXP).filter(Boolean));
+      const wards = ds.wards.filter((w) => wardSet.has(w.MaXP)).map(({ ring, ...r }) => r);
+      const suggestions = [];
+      for (const p of ds.partners) {
+        if (scope === "XP" && wardSet.size > 0 && !wardSet.has(p.MaXP)) continue;
+        if (scope === "XP" && wardSet.size === 0) continue;
+        if (type && p.MaLoaiDVDK !== type) continue;
+        let bestStop = null;
+        let bestKm = Infinity;
+        for (const st of stops) {
+          if (scope === "XP" && st.MaXP !== p.MaXP) continue;
+          const km = haversineKm(st.ViDo, st.KinhDo, p.ViDo, p.KinhDo);
+          if (km < bestKm) {
+            bestKm = km;
+            bestStop = st;
+          }
+        }
+        suggestions.push({
+          MaDDDV: bestStop?.MaDDDV || "",
+          TenDDDV: bestStop?.TenDDDV || "Cùng khu vực",
+          MaXP: p.MaXP,
+          TenXP: p.TenXP,
+          MaDVDK: p.MaDVDK,
+          TenDVDK: p.TenDVDK,
+          MaLoaiDVDK: p.MaLoaiDVDK,
+          TenLoaiDVDK: p.TenLoaiDVDK,
+          ChiPhi: p.ChiPhi,
+          KhoangCachKm: Number.isFinite(bestKm) ? roundN(bestKm, 2) : 0,
+        });
+      }
+      return sendJson(res, 200, { ok: true, data: { suggestions, items: suggestions, stops, wards } });
+    }
+    if (path === "/api/itineraries/preview/incident-candidates" && method === "POST") {
+      const ds = await loadGisDataset(db);
+      const maDD = sVal(body, "maDDDV", "MaDDDV");
+      const cur = ds.destinations.find((d) => d.MaDDDV === maDD);
+      const rawItems = Array.isArray(body.stops) ? body.stops : [];
+      const existing = new Set(rawItems.map((x) => sVal(x, "MaDDDV")));
+      const cands = ds.destinations
+        .filter((d) => !existing.has(d.MaDDDV) && d.MaDDDV !== maDD)
+        .map((d) => ({
+          ...d,
+          KhoangCach: cur ? roundN(haversineKm(cur.ViDo, cur.KinhDo, d.ViDo, d.KinhDo), 2) : 0,
+        }))
+        .sort((a, b) => {
+          const sa = (cur && a.MaXP === cur.MaXP ? 0 : 1) + (cur && a.MaLoaiDDDV === cur.MaLoaiDDDV ? 0 : 1);
+          const sb = (cur && b.MaXP === cur.MaXP ? 0 : 1) + (cur && b.MaLoaiDDDV === cur.MaLoaiDDDV ? 0 : 1);
+          return sa - sb || a.KhoangCach - b.KhoangCach;
+        })
+        .slice(0, 12);
+      return sendJson(res, 200, { ok: true, data: { candidates: cands, items: cands } });
+    }
+    if (path === "/api/itineraries/preview/incident" && method === "POST") {
+      const ds = await loadGisDataset(db);
+      const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+      const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+      const hdr = body.itinerary && typeof body.itinerary === "object" ? body.itinerary : body;
+      const header = {
+        NgayBD: sVal(hdr, "NgayBD") || new Date().toISOString().slice(0, 10),
+        NgayKT: sVal(hdr, "NgayKT") || new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+      };
+      const maDD = sVal(body, "maDDDV", "MaDDDV");
+      const action = sVal(body, "phuongAn").toUpperCase();
+      const alt = sVal(body, "maDDDVThayThe", "MaDDDVThayThe");
+      const rawItems = Array.isArray(body.stops) ? body.stops : [];
+      const nextRaw = action === "THAY" && alt
+        ? rawItems.map((x) => (sVal(x, "MaDDDV") === maDD ? { ...x, MaDDDV: alt, MaDVDK: null, SoLuongDVDK: null } : x))
+        : rawItems.filter((x) => sVal(x, "MaDDDV") !== maDD);
+      const opt = optimizeDraftItinerary(header, nextRaw, ddMap, dvMap);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          ...opt,
+          stops: opt.items,
+          quangDuong: opt.QuangDuong,
+          shapeLT: opt.ShapeLT,
+          message: action === "THAY" ? `Đã hoán đổi [${maDD}] → [${alt}] & tái tối ưu trên bản nháp.` : `Đã hủy [${maDD}] & tái tối ưu bản nháp.`,
+        },
+      });
+    }
+    if (path === "/api/itineraries/preview/map" && method === "POST") {
+      const ds = await loadGisDataset(db);
+      const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+      const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+      const hdr = body.itinerary && typeof body.itinerary === "object" ? body.itinerary : body;
+      const maLT = sVal(hdr, "MaLT") || "Bản nháp";
+      const rawItems = Array.isArray(body.stops) ? body.stops : Array.isArray(body.items) ? body.items : [];
+      const items = enrichItineraryStops(rawItems, ddMap, dvMap);
+      const cLat = 12.2451;
+      const cLng = 109.1943;
+      const noiO = "Trung tâm TP. Nha Trang — Dokkaebi Travel";
+      const dayColors = ["#F28C28", "#2E75B6", "#2E8B57", "#8E44AD", "#C0392B"];
+      const pins = [
+        {
+          num: "XP",
+          kind: "DRAFT_HOME",
+          id: maLT,
+          title: noiO,
+          sub: "Điểm xuất phát (08:00)",
+          detail: `Bản nháp lịch trình [${maLT}]`,
+          lat: cLat,
+          lng: cLng,
+          color: "#2E8B57",
+        },
+      ];
+      const segments = [];
+      const directions = [];
+      let la = cLat;
+      let ln = cLng;
+      let prevName = noiO;
+      let prevNg = null;
+      let dayNo = 1;
+      const ctx = { legNo: 0 };
+      items.forEach((it, idx) => {
+        const ng = it.NgayThamQuan || "";
+        if (prevNg !== null && ng && prevNg !== ng) {
+          const retCol = dayColors[(dayNo - 1) % dayColors.length];
+          appendRoutedLeg(segments, directions, ctx, dayNo, retCol, true, false, prevName, noiO, la, ln, cLat, cLng);
+          la = cLat;
+          ln = cLng;
+          prevName = noiO;
+          dayNo += 1;
+        }
+        const col = dayColors[(dayNo - 1) % dayColors.length];
+        appendRoutedLeg(segments, directions, ctx, dayNo, col, false, !ng, prevName, it.TenDDDV, la, ln, it.ViDo, it.KinhDo);
+        pins.push({
+          num: String(idx + 1),
+          kind: "DD",
+          id: it.MaDDDV,
+          title: it.TenDDDV,
+          sub: `Ngày ${dayNo} • ${it.GioDen || "--:--"}${it.GioDi ? "-" + it.GioDi : ""} • ${it.TenXP}`,
+          detail: `Chặng #${idx + 1} (${it.MaDDDV})\nNgày: ${it.NgayThamQuan || "Chưa xếp"} (${it.GioDen || "--"}–${it.GioDi || "--"})\nVé ×${it.SoLuongVeDDDV}: ${formatMoney(it.ThanhTienVe)} đ`,
+          lat: it.ViDo,
+          lng: it.KinhDo,
+          giaVe: it.GiaVe,
+          color: col,
+        });
+        la = it.ViDo;
+        ln = it.KinhDo;
+        prevName = it.TenDDDV;
+        if (ng) prevNg = ng;
+      });
+      if (items.length > 0) {
+        appendRoutedLeg(segments, directions, ctx, dayNo, dayColors[(dayNo - 1) % dayColors.length], true, false, prevName, noiO, la, ln, cLat, cLng);
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          mode: "DRAFT_PREVIEW",
+          title: `Xem trước lộ trình [${maLT}]`,
+          center: [cLat, cLng],
+          pins,
+          segments,
+          directions,
+        },
+      });
+    }
+    if ((path === "/api/itineraries/delete" && method === "POST") || (path.startsWith("/api/itineraries/") && method === "DELETE")) {
+      const id = path === "/api/itineraries/delete" ? sVal(body, "MaLT", "id") : decodeURIComponent(path.slice("/api/itineraries/".length));
+      const ex = await db.selectOne("LichTrinh", { MaLT: id });
+      if (ex && sess.role === "Khách hàng" && ex.MaKH !== sess.maKH) throw new ApiError("Không có quyền xóa lịch trình người khác.", 403);
+      await db.deleteWhere("LichTrinh", { MaLT: id });
+      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa lịch trình ${id}.` } });
+    }
+    if (path.startsWith("/api/itineraries/") && method === "GET") {
+      const rest = path.slice("/api/itineraries/".length);
+      const slash = rest.indexOf("/");
+      if (slash < 0) return sendJson(res, 200, { ok: true, data: await svc.getItineraryDetail(db, sess, decodeURIComponent(rest)) });
+      const id = decodeURIComponent(rest.slice(0, slash));
+      const sub = rest.slice(slash + 1);
+      const detail = await svc.getItineraryDetail(db, sess, id);
+      const ds = await loadGisDataset(db);
+      if (sub === "service-suggestions" || sub === "suggest-services" || sub === "services/suggest") {
+        const scope = (qGet(q, "scope") || "XP").toUpperCase();
+        const type = qGet(q, "type");
+        const wardSet = new Set(detail.items.map((s) => s.MaXP).filter(Boolean));
+        const wards = ds.wards.filter((w) => wardSet.has(w.MaXP)).map(({ ring, ...r }) => r);
+        const suggestions = [];
+        for (const p of ds.partners) {
+          if (scope === "XP" && !wardSet.has(p.MaXP)) continue;
+          if (type && p.MaLoaiDVDK !== type) continue;
+          let bestStop = null;
+          let bestKm = Infinity;
+          for (const stop of detail.items) {
+            if (scope === "XP" && stop.MaXP !== p.MaXP) continue;
+            const km = haversineKm(stop.ViDo, stop.KinhDo, p.ViDo, p.KinhDo);
+            if (km < bestKm) {
+              bestKm = km;
+              bestStop = stop;
+            }
+          }
+          suggestions.push({
+            MaLT: id,
+            MaDDDV: bestStop?.MaDDDV || "",
+            TenDDDV: bestStop?.TenDDDV || "Cùng khu vực",
+            MaXP: p.MaXP,
+            TenXP: p.TenXP,
+            MaDVDK: p.MaDVDK,
+            TenDVDK: p.TenDVDK,
+            MaLoaiDVDK: p.MaLoaiDVDK,
+            TenLoaiDVDK: p.TenLoaiDVDK,
+            ChiPhi: p.ChiPhi,
+            KhoangCachKm: Number.isFinite(bestKm) ? roundN(bestKm, 2) : 0,
+          });
+        }
+        return sendJson(res, 200, { ok: true, data: { MaLT: id, suggestions, items: suggestions, stops: detail.items, wards } });
+      }
+      if (sub === "incident-candidates") {
+        const maDD = qGet(q, "maDDDV");
+        const cur = ds.destinations.find((d) => d.MaDDDV === maDD);
+        const existing = new Set(detail.items.map((x) => x.MaDDDV));
+        const cands = ds.destinations
+          .filter((d) => !existing.has(d.MaDDDV) && d.MaDDDV !== maDD)
+          .map((d) => ({
+            ...d,
+            KhoangCach: cur ? roundN(haversineKm(cur.ViDo, cur.KinhDo, d.ViDo, d.KinhDo), 2) : 0,
+          }))
+          .sort((a, b) => {
+            const sa = (cur && a.MaXP === cur.MaXP ? 0 : 1) + (cur && a.MaLoaiDDDV === cur.MaLoaiDDDV ? 0 : 1);
+            const sb = (cur && b.MaXP === cur.MaXP ? 0 : 1) + (cur && b.MaLoaiDDDV === cur.MaLoaiDDDV ? 0 : 1);
+            return sa - sb || a.KhoangCach - b.KhoangCach;
+          })
+          .slice(0, 10);
+        return sendJson(res, 200, { ok: true, data: { candidates: cands, items: cands } });
+      }
+      if (sub === "conflicts") {
+        const issues = [];
+        for (const it of detail.items) {
+          if (it.NgayThamQuan && (it.NgayThamQuan < detail.NgayBD || it.NgayThamQuan > detail.NgayKT)) {
+            issues.push(`${it.TenDDDV}: ngoài kỳ [${detail.NgayBD} – ${detail.NgayKT}]`);
+          }
+          if (it.GioDen && (it.GioDen < it.GioMo || it.GioDen > it.GioDong)) {
+            issues.push(`${it.TenDDDV}: giờ ${it.GioDen} ngoài [${it.GioMo}–${it.GioDong}]`);
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          data: { hasConflict: issues.length > 0, issues, message: issues.length ? issues.join("\n") : "Lịch trình hợp lệ, không phát hiện xung đột (R12)." },
+        });
+      }
+    }
+    if (path.startsWith("/api/itineraries/") && method === "POST") {
+      const rest = path.slice("/api/itineraries/".length);
+      const slash = rest.indexOf("/");
+      if (slash > 0) {
+        const id = decodeURIComponent(rest.slice(0, slash));
+        const sub = rest.slice(slash + 1);
+        const detail = await svc.getItineraryDetail(db, sess, id);
+        if (sub === "optimize") {
+          const ds = await loadGisDataset(db);
+          const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+          const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+          const opt = optimizeDraftItinerary(detail, detail.items, ddMap, dvMap);
+          return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, QuangDuong: opt.QuangDuong, ShapeLT: opt.ShapeLT, items: opt.items }) });
+        }
+        if (sub === "stops/add") {
+          const maDD = sVal(body, "MaDDDV");
+          const maxOrd = detail.items.reduce((m, x) => Math.max(m, x.ThuTu || 0), 0);
+          const nextOrd = parseInt(pick(body, "ThuTu") ?? (maxOrd + 1), 10);
+          const newItems = [...detail.items, { MaDDDV: maDD, ThuTu: nextOrd, NgayThamQuan: detail.NgayBD, GioDen: "08:00", SoLuongVeDDDV: parseInt(pick(body, "SoLuongVeDDDV") ?? 1, 10) }];
+          return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, items: newItems }) });
+        }
+        if (sub === "stops/delete") {
+          const maDD = sVal(body, "MaDDDV");
+          const newItems = detail.items.filter((x) => x.MaDDDV !== maDD);
+          return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, items: newItems }) });
+        }
+        if (sub === "services/book" || sub === "book-service") {
+          const maDD = sVal(body, "MaDDDV");
+          const maDVDK = sVal(body, "MaDVDK") || null;
+          const qty = maDVDK ? parseInt(pick(body, "SoLuongDVDK") ?? 1, 10) : null;
+          if (maDVDK) {
+            if (!(await db.selectOne("DVDiKem", { MaDVDK: maDVDK }))) throw new ApiError(`Dịch vụ đi kèm [${maDVDK}] không tồn tại!`, 400);
+            if (!(qty > 0)) throw new ApiError("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0!", 400);
+          }
+          await db.updateWhere("ChiTietLichTrinh", { MaLT: id, MaDDDV: maDD }, { MaDVDK: maDVDK, SoLuongDVDK: qty });
+          return sendJson(res, 200, { ok: true, data: await svc.getItineraryDetail(db, sess, id) });
+        }
+        if (sub === "incident") {
+          const maDD = sVal(body, "MaDDDV");
+          const action = sVal(body, "phuongAn").toUpperCase();
+          const alt = sVal(body, "MaDDDVThayThe");
+          if (action === "HUY" || !alt) {
+            const newItems = detail.items.filter((x) => x.MaDDDV !== maDD);
+            return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, items: newItems }) });
+          }
+          if (alt === maDD) throw new ApiError("Điểm đến thay thế phải khác điểm đến bị sự cố!", 400);
+          if (!(await db.selectOne("DiemDenDichVu", { MaDDDV: alt }))) throw new ApiError(`Điểm đến thay thế [${alt}] không tồn tại!`, 400);
+          const newItems = detail.items.map((x) => (x.MaDDDV === maDD ? { ...x, MaDDDV: alt } : x));
+          return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, items: newItems }) });
+        }
+      }
+    }
+
+    // 8. Map & Real GIS
+    if (path.startsWith("/api/map/") && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getMapData(db, sess, decodeURIComponent(path.slice("/api/map/".length))) });
+    }
+    if (path === "/api/gis/layers" && method === "GET") {
+      const ds = await loadGisDataset(db);
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          isAdmin: sess.role === "Quản trị viên",
+          wards: ds.wards.map(({ ring, ...r }) => r),
+          destinations: ds.destinations,
+          partners: sess.role === "Quản trị viên" ? ds.partners : [],
+        },
+      });
+    }
+    if (path === "/api/gis/wards" && method === "GET") {
+      const ds = await loadGisDataset(db);
+      return sendJson(res, 200, { ok: true, data: ds.wards.map(({ ring, ...r }) => r) });
+    }
+    if (path.startsWith("/api/gis/ward/") && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await gisWard(db, decodeURIComponent(path.slice("/api/gis/ward/".length))) });
+    }
+    if (path === "/api/gis/locate" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await gisLocate(db, toNum(qGet(q, "lat"), NaN), toNum(qGet(q, "lng") || qGet(q, "lon"), NaN)) });
+    }
+    if (path === "/api/gis/buffer" && method === "GET") {
+      const inc = qGet(q, "includeDv") === "1" || qGet(q, "includeDv").toLowerCase() === "true";
+      return sendJson(res, 200, {
+        ok: true,
+        data: await gisBuffer(db, toNum(qGet(q, "lat"), NaN), toNum(qGet(q, "lng") || qGet(q, "lon"), NaN), toNum(qGet(q, "radiusKm") || qGet(q, "radius"), 2), inc, sess.role),
+      });
+    }
+    if (path === "/api/gis/measure" && (method === "GET" || method === "POST")) {
+      const pts = Array.isArray(body.points) ? body.points.map((p) => (Array.isArray(p) ? p : [toNum(p.lat), toNum(p.lng ?? p.lon)])) : [];
+      return sendJson(res, 200, { ok: true, data: gisMeasure(pts) });
+    }
+    if (path === "/api/gis/export" && method === "GET") {
+      const fmt = qGet(q, "format") || "geojson";
+      const mode = qGet(q, "mode") || "DD_ALL";
+      const md = await svc.getMapData(db, sess, mode);
+      const features = [];
+      for (const mk of md.pins || md.markers || []) {
+        features.push({
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [toNum(mk.lng ?? mk.KinhDo, 109.1943), toNum(mk.lat ?? mk.ViDo, 12.2451)] },
+          properties: { name: mk.title || mk.TenDDDV || mk.TenDVDK || mk.TenXP || "", ...mk },
+        });
+      }
+      if (md.lt && md.lt.ShapeLT) {
+        const line = parseWktLineString(md.lt.ShapeLT).map(([la, lo]) => [lo, la]);
+        if (line.length >= 2) features.push({ type: "Feature", geometry: { type: "LineString", coordinates: line }, properties: { name: md.lt.MaLT } });
+      }
+      const exp = buildGisExport(fmt, mode, { features });
+      res.writeHead(200, {
+        "Content-Type": exp.mime,
+        "Content-Disposition": `attachment; filename="${exp.filename}"`,
+        "Cache-Control": "no-store",
+      });
+      return res.end(exp.content);
+    }
+
+    // 9. Stats & Reports
+    if (path === "/api/stats" && method === "GET") {
+      return sendJson(res, 200, { ok: true, data: await svc.getStats(db, sess, qGet(q, "code"), qGet(q, "from"), qGet(q, "to"), qGet(q, "year")) });
+    }
+    if (path === "/api/stats/csv" && method === "GET") {
+      const st = await svc.getStats(db, sess, qGet(q, "code"), qGet(q, "from"), qGet(q, "to"), qGet(q, "year"));
+      const cols = st.columns && st.columns.length ? st.columns : st.rows.length ? Object.keys(st.rows[0]) : [];
+      const csvLines = [cols.join(","), ...st.rows.map((r) => cols.map((c) => `"${String(r[c] ?? "").replace(/"/g, '""')}"`).join(","))];
+      res.writeHead(200, {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="ThongKe_${st.code}.csv"`,
+      });
+      return res.end("\uFEFF" + csvLines.join("\r\n"));
+    }
+    if ((path === "/api/report" || path === "/api/reports") && method === "GET") {
+      const type = qGet(q, "type") || "summary";
+      const id = qGet(q, "id") || "LT001";
+      if (type === "itinerary" || type === "cost_estimate" || type === "voucher") {
+        const detail = await svc.getItineraryDetail(db, sess, id);
+        let suggestions = [];
+        if (type === "cost_estimate" || type === "voucher") {
+          const ds = await loadGisDataset(db);
+          const wardSet = new Set(detail.items.map((s) => s.MaXP).filter(Boolean));
+          for (const p of ds.partners.filter((x) => wardSet.has(x.MaXP))) {
+            let bestStop = null;
+            let bestKm = Infinity;
+            for (const s of detail.items) {
+              if (s.MaXP !== p.MaXP) continue;
+              const km = haversineKm(s.ViDo, s.KinhDo, p.ViDo, p.KinhDo);
+              if (km < bestKm) {
+                bestKm = km;
+                bestStop = s;
+              }
+            }
+            suggestions.push({
+              MaDDDV: bestStop?.MaDDDV || "",
+              TenDDDV: bestStop?.TenDDDV || "Cùng khu vực",
+              MaXP: p.MaXP,
+              TenXP: p.TenXP,
+              MaDVDK: p.MaDVDK,
+              TenDVDK: p.TenDVDK,
+              TenLoaiDVDK: p.TenLoaiDVDK,
+              ChiPhi: p.ChiPhi,
+              KhoangCachKm: Number.isFinite(bestKm) ? roundN(bestKm, 2) : 0,
+            });
+          }
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          data: {
+            reportType: type,
+            itinerary: detail.itinerary,
+            stops: detail.items,
+            items: detail.items,
+            suggestions,
+          },
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        data: {
+          reportType: "summary",
+          stats: await svc.getStats(db, sess, qGet(q, "code") || "TK01", qGet(q, "from"), qGet(q, "to"), qGet(q, "year")),
+        },
+      });
+    }
+
+    throw new ApiError(`Không tìm thấy endpoint: ${method} ${path}`, 404);
+  } catch (err) {
+    const status = err instanceof ApiError ? err.statusCode : 500;
+    return sendJson(res, status, { ok: false, error: err.message || String(err) });
+  }
+}
