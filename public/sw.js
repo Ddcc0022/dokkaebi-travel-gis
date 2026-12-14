@@ -1,7 +1,7 @@
 /* ============================================================================
    DOKKAEBI TRAVEL GIS — SERVICE WORKER (PWA OFFLINE + LIVE API)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v10-4";
+const CACHE_NAME = "dokkaebi-gis-v11-0";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -14,8 +14,8 @@ const CORE_ASSETS = [
   "/views_itin_map_stats.js",
   "/gis_workbench.js",
   "/manifest.webmanifest",
-  "/assets/leaflet/leaflet.css",
-  "/assets/leaflet/leaflet.js",
+  "/assets/ol/ol.css",
+  "/assets/ol/ol.js",
   "/assets/logo.png",
   "/assets/dokkaebi.ico"
 ];

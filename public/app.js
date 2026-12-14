@@ -13,7 +13,8 @@ const state = {
     try { return localStorage.getItem("ntms_sidebar_collapsed") === "1"; } catch { return false; }
   })(),
   gisLayersCache: null,
-  _swr: new Map()
+  _swr: new Map(),
+  _inflight: new Map()
 };
 
 const CLOUD_API_ORIGIN = "https://dokkaebi-travel-gis.vercel.app";
@@ -55,7 +56,9 @@ function resolveApiUrl(url) {
 
 function clearSwrCache() {
   state._swr.clear();
+  state._inflight?.clear();
   try { sessionStorage.removeItem("dkt_lookups_swr"); } catch {}
+  try { localStorage.removeItem("dkt_lookups_v11"); } catch {}
 }
 
 const viewsRegistry = {};
@@ -148,27 +151,44 @@ async function api(method, url, body) {
   }
 
   const targetUrl = resolveApiUrl(url);
-  if (isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live")) {
+  const canCache = isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live");
+  const fetchFresh = async () => {
+    const resp = await fetch(targetUrl, opts);
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      if (resp.status === 401 && url !== "/api/login") setAuthToken("");
+      throw new Error(data.error || ("Lỗi kết nối " + resp.status));
+    }
+    const resTok = data.token || data.user?.token || data.data?.token;
+    if (resTok) setAuthToken(resTok);
+    if (url === "/api/logout") setAuthToken("");
+    if (canCache) {
+      state._swr.set(url, { ts: Date.now(), data: data.data });
+      if (url === "/api/lookups") {
+        try { localStorage.setItem("dkt_lookups_v11", JSON.stringify({ ts: Date.now(), data: data.data })); } catch {}
+      }
+    }
+    return data.data;
+  };
+
+  if (canCache) {
     const cached = state._swr.get(url);
-    if (cached && Date.now() - cached.ts < 8000) {
+    const age = cached ? (Date.now() - cached.ts) : Infinity;
+    if (cached && age < 25000) return cached.data;
+    if (cached && age < 180000) {
+      if (!state._inflight.has(url)) {
+        const bg = fetchFresh().catch(() => {}).finally(() => state._inflight.delete(url));
+        state._inflight.set(url, bg);
+      }
       return cached.data;
     }
+    if (state._inflight.has(url)) return await state._inflight.get(url);
+    const p = fetchFresh().finally(() => state._inflight.delete(url));
+    state._inflight.set(url, p);
+    return await p;
   }
 
-  const resp = await fetch(targetUrl, opts);
-  const data = await resp.json();
-  if (!resp.ok || !data.ok) {
-    if (resp.status === 401 && url !== "/api/login") setAuthToken("");
-    throw new Error(data.error || ("Lỗi kết nối " + resp.status));
-  }
-  const resTok = data.token || data.user?.token || data.data?.token;
-  if (resTok) setAuthToken(resTok);
-  if (url === "/api/logout") setAuthToken("");
-
-  if (isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live")) {
-    state._swr.set(url, { ts: Date.now(), data: data.data });
-  }
-  return data.data;
+  return await fetchFresh();
 }
 
 function esc(s) {
@@ -449,10 +469,6 @@ function showToast(msg, type = "ok") {
 
 function showModal({ title, bodyHtml, footHtml = "", large = false }) {
   const root = document.getElementById("modalRoot");
-  if (typeof window._dktMapCleanup === "function") {
-    try { window._dktMapCleanup(); } catch {}
-    window._dktMapCleanup = null;
-  }
   root.innerHTML = `
     <div class="modal-backdrop" id="activeBackdrop">
       <div class="modal-box ${large ? "modal-lg" : ""}" role="dialog" aria-modal="true">
@@ -484,8 +500,23 @@ function showInfoDialog(title, message) {
   });
 }
 
-async function refreshLookups() {
+async function refreshLookups(force = false) {
+  if (!force && !state.lookups) {
+    try {
+      const raw = localStorage.getItem("dkt_lookups_v11");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.data && (Date.now() - Number(parsed.ts || 0) < 3600000)) {
+          state.lookups = parsed.data;
+          state._swr.set("/api/lookups", { ts: Number(parsed.ts || 0), data: parsed.data });
+          api("GET", "/api/lookups").then(d => { if (d) state.lookups = d; }).catch(() => {});
+          return state.lookups;
+        }
+      }
+    } catch {}
+  }
   state.lookups = await api("GET", "/api/lookups");
+  return state.lookups;
 }
 
 async function navigate(view, arg = null) {
@@ -604,87 +635,107 @@ function buildSidebarNavGroups(s) {
 // ============================================================================
 function renderShell({ title, sub = "", showBack = true, actionsHtml = "", fullBleed = false }, contentHtml) {
   const s = state.session || {};
-  const prevNav = document.getElementById("sidebarNav");
-  const savedScroll = prevNav ? prevNav.scrollTop : 0;
-  const groups = buildSidebarNavGroups(s);
-  const root = document.getElementById("root");
+  const shellKey = `${s.role || ""}:${s.username || ""}:${s.id || ""}`;
+  const existingShell = document.getElementById("appShell");
 
+  if (typeof window._dktMapCleanup === "function") {
+    try { window._dktMapCleanup(); } catch {}
+    window._dktMapCleanup = null;
+  }
+
+  const groups = buildSidebarNavGroups(s);
   const navHtml = groups.map(g => `
     <div class="nav-group">
       <div class="nav-group-label">${esc(g.label)}</div>
       ${g.items.map(it => {
         const active = it.match ? it.match() : (state.view === it.id);
-        return `<button class="nav-item ${active ? "active" : ""}" onclick="${it.fn}" title="${esc(it.label)}">
+        return `<button class="nav-item ${active ? "active" : ""}" data-nav-id="${esc(it.id)}" onclick="${it.fn}" title="${esc(it.label)}">
           ${ico(it.icon, 17)}
           <span class="nav-item-label">${esc(it.label)}</span>
         </button>`;
       }).join("")}
     </div>`).join("");
 
-  if (typeof window._dktMapCleanup === "function") {
-    try { window._dktMapCleanup(); } catch {}
-    window._dktMapCleanup = null;
-  }
-  root.innerHTML = `
-    <div class="app-shell">
-      <aside class="sidebar ${state.sidebarCollapsed ? "collapsed" : ""}" id="appSidebar">
-        <div class="sidebar-brand">
-          <img src="/assets/logo.png" alt="Dokkaebi Logo" />
-          <div class="sidebar-brand-text">
-            <div class="sidebar-brand-title">Dokkaebi Travel</div>
-            <div class="sidebar-brand-sub">Nha Trang Maritime Studio</div>
-          </div>
-        </div>
-        <nav class="sidebar-nav" id="sidebarNav">${navHtml}</nav>
-        <div class="sidebar-footer">
-          <div class="sidebar-user-card" title="${esc(s.hoTen)}">
-            <div class="user-avatar">${esc(getInitials(s.hoTen || s.maNV || s.maKH || s.username))}</div>
-            <div class="sidebar-user-meta">
-              <div class="sidebar-user-name">${esc(s.hoTen || "Khách tham quan")}</div>
-              <div class="sidebar-user-sub">${esc(s.username || s.maNV || s.maKH || "guest")} • ${esc(s.role || "")}</div>
+  const topbarRightHtml = `
+    ${actionsHtml}
+    ${state.view !== "map" ? `<button class="btn btn-teal btn-sm" onclick="navigate('map','DD_ALL')" title="Mở nhanh Bản đồ OpenLayers GIS">${ico("map", 15)} Bản đồ GIS</button>` : ""}
+    <span class="role-pill ${rolePillClass(s)}">${esc(s.role)}</span>`;
+
+  if (existingShell && existingShell.dataset.shellKey === shellKey) {
+    const navEl = document.getElementById("sidebarNav");
+    const savedScroll = navEl ? navEl.scrollTop : 0;
+    if (navEl) {
+      navEl.innerHTML = navHtml;
+      if (savedScroll) navEl.scrollTop = savedScroll;
+    }
+    const titleEl = document.getElementById("topbarTitle");
+    const subEl = document.getElementById("topbarSub");
+    const rightEl = document.getElementById("topbarRight");
+    const mainScroll = document.getElementById("mainScroll");
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) subEl.textContent = sub ? sub : "Dokkaebi Travel • 37 Tô Hiến Thành, TP. Nha Trang";
+    if (rightEl) rightEl.innerHTML = topbarRightHtml;
+    if (mainScroll) {
+      mainScroll.className = `main-content ${fullBleed ? "full-bleed" : ""}`;
+      mainScroll.innerHTML = contentHtml;
+      mainScroll.scrollTop = 0;
+    }
+  } else {
+    const root = document.getElementById("root");
+    root.innerHTML = `
+      <div class="app-shell" id="appShell" data-shell-key="${esc(shellKey)}">
+        <aside class="sidebar ${state.sidebarCollapsed ? "collapsed" : ""}" id="appSidebar">
+          <div class="sidebar-brand">
+            <img src="/assets/logo.png" alt="Dokkaebi Logo" />
+            <div class="sidebar-brand-text">
+              <div class="sidebar-brand-title">Dokkaebi Travel</div>
+              <div class="sidebar-brand-sub">Nha Trang WebGIS Studio</div>
             </div>
           </div>
-          <div class="sidebar-footer-actions">
-            ${!s.isGuest ? `<button class="side-act-btn" onclick="openChangePasswordModal()" title="Đổi mật khẩu">${ico("key", 14)}<span class="sidebar-footer-labels">Đổi MK</span></button>` : ""}
-            <button class="side-act-btn danger" onclick="doLogout()" title="${s.isGuest ? "Đăng nhập" : "Đăng xuất"}">${ico(s.isGuest ? "login" : "logout", 14)}<span class="sidebar-footer-labels">${s.isGuest ? "Đăng nhập" : "Đăng xuất"}</span></button>
-          </div>
-        </div>
-      </aside>
-
-      <div class="shell-main" id="appMain">
-        <header class="topbar">
-          <div class="topbar-left">
-            <button class="btn btn-outline btn-icon" id="btnToggleSidebar" title="Thu gọn / Mở rộng thanh điều hướng" aria-label="Thu gọn thanh điều hướng">
-              ${ico("menu", 17)}
-            </button>
-            <div class="topbar-title-wrap">
-              <div class="topbar-title">${esc(title)}</div>
-              <div class="topbar-sub">${sub ? esc(sub) : "Dokkaebi Travel • 37 Tô Hiến Thành, TP. Nha Trang"}</div>
+          <nav class="sidebar-nav" id="sidebarNav">${navHtml}</nav>
+          <div class="sidebar-footer">
+            <div class="sidebar-user-card" title="${esc(s.hoTen)}">
+              <div class="user-avatar">${esc(getInitials(s.hoTen || s.maNV || s.maKH || s.username))}</div>
+              <div class="sidebar-user-meta">
+                <div class="sidebar-user-name">${esc(s.hoTen || "Khách tham quan")}</div>
+                <div class="sidebar-user-sub">${esc(s.username || s.maNV || s.maKH || "guest")} • ${esc(s.role || "")}</div>
+              </div>
+            </div>
+            <div class="sidebar-footer-actions">
+              ${!s.isGuest ? `<button class="side-act-btn" onclick="openChangePasswordModal()" title="Đổi mật khẩu">${ico("key", 14)}<span class="sidebar-footer-labels">Đổi MK</span></button>` : ""}
+              <button class="side-act-btn danger" onclick="doLogout()" title="${s.isGuest ? "Đăng nhập" : "Đăng xuất"}">${ico(s.isGuest ? "login" : "logout", 14)}<span class="sidebar-footer-labels">${s.isGuest ? "Đăng nhập" : "Đăng xuất"}</span></button>
             </div>
           </div>
-          <div class="topbar-right">
-            ${actionsHtml}
-            ${state.view !== "map" ? `<button class="btn btn-teal btn-sm" onclick="navigate('map','DD_ALL')" title="Mở nhanh Bản đồ GIS Workbench">${ico("map", 15)} Bản đồ GIS</button>` : ""}
-            <span class="role-pill ${rolePillClass(s)}">${esc(s.role)}</span>
-          </div>
-        </header>
-        <main class="main-content ${fullBleed ? "full-bleed" : ""}" id="mainScroll">${contentHtml}</main>
-      </div>
-    </div>`;
+        </aside>
 
-  const navEl = document.getElementById("sidebarNav");
-  if (navEl && savedScroll) navEl.scrollTop = savedScroll;
+        <div class="shell-main" id="appMain">
+          <header class="topbar">
+            <div class="topbar-left">
+              <button class="btn btn-outline btn-icon" id="btnToggleSidebar" title="Thu gọn / Mở rộng thanh điều hướng" aria-label="Thu gọn thanh điều hướng">
+                ${ico("menu", 17)}
+              </button>
+              <div class="topbar-title-wrap">
+                <div class="topbar-title" id="topbarTitle">${esc(title)}</div>
+                <div class="topbar-sub" id="topbarSub">${sub ? esc(sub) : "Dokkaebi Travel • 37 Tô Hiến Thành, TP. Nha Trang"}</div>
+              </div>
+            </div>
+            <div class="topbar-right" id="topbarRight">${topbarRightHtml}</div>
+          </header>
+          <main class="main-content ${fullBleed ? "full-bleed" : ""}" id="mainScroll">${contentHtml}</main>
+        </div>
+      </div>`;
 
-  const toggleBtn = document.getElementById("btnToggleSidebar");
-  if (toggleBtn) {
-    toggleBtn.onclick = () => {
-      state.sidebarCollapsed = !state.sidebarCollapsed;
-      try { localStorage.setItem("ntms_sidebar_collapsed", state.sidebarCollapsed ? "1" : "0"); } catch {}
-      document.getElementById("appSidebar")?.classList.toggle("collapsed", state.sidebarCollapsed);
-      if (state.currentMap) {
-        setTimeout(() => { try { state.currentMap.invalidateSize(); } catch {} }, 220);
-      }
-    };
+    const toggleBtn = document.getElementById("btnToggleSidebar");
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        state.sidebarCollapsed = !state.sidebarCollapsed;
+        try { localStorage.setItem("ntms_sidebar_collapsed", state.sidebarCollapsed ? "1" : "0"); } catch {}
+        document.getElementById("appSidebar")?.classList.toggle("collapsed", state.sidebarCollapsed);
+        if (state.currentMap) {
+          setTimeout(() => { try { state.currentMap.updateSize ? state.currentMap.updateSize() : state.currentMap.invalidateSize?.(); } catch {} }, 220);
+        }
+      };
+    }
   }
   if (typeof window.syncMobileShell === "function") {
     window.syncMobileShell({ title, sub, fullBleed });

@@ -57,7 +57,21 @@ const CACHE_TABLES = new Set([
   "DiemDenDichVu",
   "DVDiKem",
 ]);
+const DYNAMIC_CACHE_TABLES = new Set([
+  "LichTrinh",
+  "ChiTietLichTrinh",
+  "KhachHang",
+  "NhanVien",
+  "sys_TaiKhoan",
+]);
 const CACHE_TTL_MS = 60_000;
+const DYNAMIC_CACHE_TTL_MS = 15_000;
+
+function getCacheTtl(table) {
+  if (CACHE_TABLES.has(table)) return CACHE_TTL_MS;
+  if (DYNAMIC_CACHE_TABLES.has(table)) return DYNAMIC_CACHE_TTL_MS;
+  return 0;
+}
 
 class SupabaseAdapter {
   constructor() {
@@ -108,13 +122,14 @@ class SupabaseAdapter {
 
   async selectAll(table, orderCol = null) {
     const cacheKey = `${table}:${orderCol || ""}`;
-    if (CACHE_TABLES.has(table)) {
+    const ttl = getCacheTtl(table);
+    if (ttl > 0) {
       const hit = this._cache.get(cacheKey);
-      if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.rows;
+      if (hit && Date.now() - hit.ts < ttl) return hit.rows;
     }
     const q = orderCol ? `${table}?select=*&order=${encodeURIComponent(orderCol)}.asc` : `${table}?select=*`;
     const rows = (await this.req("GET", q)) || [];
-    if (CACHE_TABLES.has(table)) this._cache.set(cacheKey, { ts: Date.now(), rows });
+    if (ttl > 0) this._cache.set(cacheKey, { ts: Date.now(), rows });
     return rows;
   }
 
@@ -189,14 +204,15 @@ class LocalSqliteAdapter {
 
   async selectAll(table, orderCol = null) {
     const cacheKey = `${table}:${orderCol || ""}`;
-    if (CACHE_TABLES.has(table)) {
+    const ttl = getCacheTtl(table);
+    if (ttl > 0) {
       const hit = this._cache.get(cacheKey);
-      if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.rows;
+      if (hit && Date.now() - hit.ts < ttl) return hit.rows;
     }
     const d = await this.db();
     const sql = orderCol ? `SELECT * FROM "${table}" ORDER BY "${orderCol}" ASC` : `SELECT * FROM "${table}"`;
     const rows = d.prepare(sql).all();
-    if (CACHE_TABLES.has(table)) this._cache.set(cacheKey, { ts: Date.now(), rows });
+    if (ttl > 0) this._cache.set(cacheKey, { ts: Date.now(), rows });
     return rows;
   }
 

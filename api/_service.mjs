@@ -25,6 +25,7 @@ import {
   minToTime,
   optimizeDraftItinerary,
   shortestPath,
+  summarizeItineraryCosts,
   timeToMin,
 } from "./_algorithms.mjs";
 
@@ -698,10 +699,7 @@ export async function getItineraries(db, sess, q = {}) {
     .filter((l) => (sess.role === "Khách hàng" ? l.MaKH === sess.maKH : true))
     .map((l) => {
       const myCts = cts.filter((c) => c.MaLT === l.MaLT);
-      const enriched = enrichItineraryStops(myCts, ddMap, dvMap);
-      const tongVe = enriched.reduce((s, c) => s + c.ThanhTienVe, 0);
-      const tongDv = enriched.reduce((s, c) => s + c.ThanhTienDVDK, 0);
-      const tongTg = enriched.reduce((s, c) => s + c.ThoiLuongThamQuan, 0);
+      const summary = summarizeItineraryCosts(myCts, ddMap, dvMap);
       return {
         ...l,
         TenKhach: khMap[l.MaKH] || l.MaKH,
@@ -710,11 +708,11 @@ export async function getItineraries(db, sess, q = {}) {
         HoTenNV: nvMap[l.MaNV] || l.MaNV,
         TenNV: nvMap[l.MaNV] || l.MaNV,
         SoNgay: diffDaysInclusive(l.NgayBD, l.NgayKT),
-        SoDiemDen: enriched.length,
-        TongTienVe: tongVe,
-        TongTienDVDK: tongDv,
-        TongChiPhi: tongVe + tongDv,
-        TongThoiGianThamQuan: tongTg,
+        SoDiemDen: summary.count,
+        TongTienVe: summary.tongVe,
+        TongTienDVDK: summary.tongDv,
+        TongChiPhi: summary.tongVe + summary.tongDv,
+        TongThoiGianThamQuan: summary.tongTg,
       };
     })
     .filter((l) => !kw || `${l.MaLT} ${l.HoTenKH} ${l.HoTenNV}`.toLowerCase().includes(kw));

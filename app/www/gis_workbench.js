@@ -1,13 +1,26 @@
 /* ============================================================================
-   NHA TRANG MARITIME STUDIO — REAL GIS WORKBENCH & MAP COORDINATE PICKER
-   100% Offline-Ready (Local Leaflet + Custom Canvas Heatmap + Geodesic Math)
+   DOKKAEBI TRAVEL — OPENLAYERS WEBGIS WORKBENCH (INSPIRED BY DAUQUANGLOC ARCHITECTURE)
+   100% OpenLayers Canvas Rendering • Spatial/Attribute Search • Routing • Measure
+   PNG/PDF Export • Live GPS Motion • Offline-Ready on Desktop & Capacitor APK
    ============================================================================ */
 (function () {
+  const NT_LONLAT = [109.1925, 12.2405];
   const NT_CENTER = [12.2405, 109.1925];
 
-  // --------------------------------------------------------------------------
-  // Geodesic, Coordinate (WGS84 / DMS / UTM 49N EPSG:32649), WKT & Ray-Casting
-  // --------------------------------------------------------------------------
+  const WARD_COLORS = [
+    "#0284C7", "#0D9488", "#2563EB", "#7C3AED", "#D97706",
+    "#059669", "#DB2777", "#EA580C", "#4F46E5", "#0891B2", "#65A30D"
+  ];
+
+  const CAT_COLORS = {
+    DT: "#D97706",
+    BD: "#0284C7",
+    AT: "#E11D48",
+    GT: "#7C3AED",
+    TB: "#0D9488",
+    MS: "#475569"
+  };
+
   function toRad(d) { return d * Math.PI / 180; }
 
   function havKm(a, b) {
@@ -28,7 +41,6 @@
     return `${d}°${String(m).padStart(2, "0")}'${String(s).padStart(4, "0")}"${hemi}`;
   }
 
-  // WGS84 -> UTM Zone 49N (EPSG:32649, Central Meridian 111°E)
   function toUtm49N(latDeg, lngDeg) {
     const a = 6378137.0;
     const f = 1 / 298.257223563;
@@ -37,29 +49,24 @@
     const k0 = 0.9996;
     const lat = toRad(latDeg);
     const lon = toRad(lngDeg);
-    const lon0 = toRad(111.0); // Zone 49 central meridian
-
+    const lon0 = toRad(111.0);
     const sinLat = Math.sin(lat);
     const cosLat = Math.cos(lat);
     const tanLat = Math.tan(lat);
-
     const N = a / Math.sqrt(1 - e2 * sinLat * sinLat);
     const T = tanLat * tanLat;
     const C = ep2 * cosLat * cosLat;
     const A = cosLat * (lon - lon0);
-
     const M = a * (
       (1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256) * lat
       - (3 * e2 / 8 + 3 * e2 * e2 / 32 + 45 * e2 * e2 * e2 / 1024) * Math.sin(2 * lat)
       + (15 * e2 * e2 / 256 + 45 * e2 * e2 * e2 / 1024) * Math.sin(4 * lat)
       - (35 * e2 * e2 * e2 / 3072) * Math.sin(6 * lat)
     );
-
     const easting = 500000 + k0 * N * (
       A + (1 - T + C) * Math.pow(A, 3) / 6
       + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Math.pow(A, 5) / 120
     );
-
     const northing = k0 * (
       M + N * tanLat * (
         A * A / 2
@@ -67,13 +74,7 @@
         + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6) / 720
       )
     );
-
-    return {
-      zone: "49N",
-      epsg: "EPSG:32649",
-      easting: Math.round(easting),
-      northing: Math.round(northing)
-    };
+    return { zone: "49N", epsg: "EPSG:32649", easting: Math.round(easting), northing: Math.round(northing) };
   }
 
   function parseWktPolygon(wkt) {
@@ -83,7 +84,6 @@
     return m[1].split(",").map(pair => {
       const nums = pair.trim().split(/\s+/).map(Number);
       if (nums.length < 2 || Number.isNaN(nums[0]) || Number.isNaN(nums[1])) return null;
-      // WKT stores "lng lat" -> Leaflet uses [lat, lng]
       return [nums[1], nums[0]];
     }).filter(Boolean);
   }
@@ -91,15 +91,9 @@
   function normalizeRing(raw) {
     if (!raw) return [];
     if (typeof raw === "string") return parseWktPolygon(raw);
-    if (Array.isArray(raw)) {
-      if (!raw.length) return [];
-      // GeoJSON [lng, lat] vs Leaflet [lat, lng]
-      if (Array.isArray(raw[0]) && typeof raw[0][0] === "number") {
-        return raw.map(([a, b]) => (Math.abs(a) > 90 ? [b, a] : [a, b]));
-      }
-      if (Array.isArray(raw[0]) && Array.isArray(raw[0][0])) {
-        return normalizeRing(raw[0]);
-      }
+    if (Array.isArray(raw) && raw.length) {
+      if (Array.isArray(raw[0]) && typeof raw[0][0] === "number") return raw.map(p => [Number(p[0]), Number(p[1])]);
+      if (Array.isArray(raw[0]) && Array.isArray(raw[0][0])) return normalizeRing(raw[0]);
     }
     return [];
   }
@@ -110,8 +104,7 @@
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
       const yi = ring[i][0], xi = ring[i][1];
       const yj = ring[j][0], xj = ring[j][1];
-      const intersect = ((yi > lat) !== (yj > lat)) &&
-        (lng < (xj - xi) * (lat - yi) / ((yj - yi) || 1e-12) + xi);
+      const intersect = ((yi > lat) !== (yj > lat)) && (lng < (xj - xi) * (lat - yi) / ((yj - yi) || 1e-12) + xi);
       if (intersect) inside = !inside;
     }
     return inside;
@@ -119,9 +112,7 @@
 
   function findWardAt(lat, lng, wards) {
     for (const w of (wards || [])) {
-      if (w.ring && w.ring.length >= 3 && pointInRing(lat, lng, w.ring)) {
-        return w;
-      }
+      if (w.ring && w.ring.length >= 3 && pointInRing(lat, lng, w.ring)) return w;
     }
     return null;
   }
@@ -130,33 +121,27 @@
     if (!Array.isArray(ring) || ring.length < 2) return 0;
     let sum = 0;
     for (let i = 1; i < ring.length; i++) sum += havKm(ring[i - 1], ring[i]);
-    const first = ring[0], last = ring[ring.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) sum += havKm(last, first);
+    const f = ring[0], l = ring[ring.length - 1];
+    if (f[0] !== l[0] || f[1] !== l[1]) sum += havKm(l, f);
     return sum;
   }
 
   function ringAreaKm2(ring) {
     if (!Array.isArray(ring) || ring.length < 3) return 0;
-    const refLat = ring[0][0];
-    const cosLat = Math.cos(toRad(refLat));
-    const kmPerDegLat = 111.132;
-    const kmPerDegLng = 111.320 * cosLat;
+    const cosLat = Math.cos(toRad(ring[0][0]));
+    const ky = 111.132, kx = 111.32 * cosLat;
     let area = 0;
     for (let i = 0; i < ring.length; i++) {
       const j = (i + 1) % ring.length;
-      const x1 = ring[i][1] * kmPerDegLng;
-      const y1 = ring[i][0] * kmPerDegLat;
-      const x2 = ring[j][1] * kmPerDegLng;
-      const y2 = ring[j][0] * kmPerDegLat;
-      area += (x1 * y2 - x2 * y1);
+      area += (ring[i][1] * kx) * (ring[j][0] * ky) - (ring[j][1] * kx) * (ring[i][0] * ky);
     }
     return Math.abs(area) / 2;
   }
 
   function ringCentroid(ring) {
     if (!Array.isArray(ring) || !ring.length) return null;
-    const isClosed = ring.length > 3 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
-    const pts = isClosed ? ring.slice(0, -1) : ring;
+    const closed = ring.length > 3 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1];
+    const pts = closed ? ring.slice(0, -1) : ring;
     let sLat = 0, sLng = 0;
     for (const p of pts) { sLat += p[0]; sLng += p[1]; }
     return [sLat / pts.length, sLng / pts.length];
@@ -169,484 +154,71 @@
     if (parsed) return { lat: parsed.lat, lng: parsed.lng };
     const lat = Number(obj.ViDo ?? obj.viDo ?? obj.lat);
     const lng = Number(obj.KinhDo ?? obj.kinhDo ?? obj.lng ?? obj.lon);
-    if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
-      return { lat, lng };
-    }
+    if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) return { lat, lng };
     return { lat: NT_CENTER[0], lng: NT_CENTER[1] };
   }
 
-  function polylineKm(pts) {
-    let tot = 0;
-    for (let i = 1; i < pts.length; i++) tot += havKm(pts[i - 1], pts[i]);
-    return tot;
-  }
-
-  function polylineMidpoint(pts) {
-    if (!Array.isArray(pts) || pts.length < 2) return null;
-    const cosLat = Math.cos(pts[0][0] * Math.PI / 180);
-    const segLens = [];
-    let total = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const dy = pts[i][0] - pts[i - 1][0];
-      const dx = (pts[i][1] - pts[i - 1][1]) * cosLat;
-      const len = Math.hypot(dx, dy);
-      segLens.push(len);
-      total += len;
-    }
-    if (total < 1e-4) return null;
-    let target = total * 0.5;
-    for (let i = 0; i < segLens.length; i++) {
-      if (target <= segLens[i] || i === segLens.length - 1) {
-        const ratio = segLens[i] > 0 ? Math.min(1, Math.max(0, target / segLens[i])) : 0.5;
-        const pA = pts[i];
-        const pB = pts[i + 1];
-        const midLat = pA[0] + (pB[0] - pA[0]) * ratio;
-        const midLng = pA[1] + (pB[1] - pA[1]) * ratio;
-        const angleDeg = -Math.atan2(pB[0] - pA[0], (pB[1] - pA[1]) * cosLat) * 180 / Math.PI;
-        return { pos: [midLat, midLng], angleDeg };
-      }
-      target -= segLens[i];
-    }
-    return null;
-  }
-
-  // --------------------------------------------------------------------------
-  // Base Tile Layer Factory (100% Offline Auto-Fallback)
-  // --------------------------------------------------------------------------
-  function createBaseLayers() {
-    return {
-      google: L.tileLayer("https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}", { subdomains: "0123", maxZoom: 20, attribution: "Google Maps" }),
-      googleSat: L.tileLayer("https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}", { subdomains: "0123", maxZoom: 20, attribution: "Google Satellite" }),
-      esri: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 18, attribution: "&copy; Esri" }),
-      osm: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }),
-      offline: L.tileLayer("/assets/tiles/{z}/{x}/{y}.png", { minZoom: 11, maxNativeZoom: 14, maxZoom: 18, bounds: [[12.13, 109.12], [12.36, 109.33]], attribution: "Dokkaebi Offline Nha Trang (214 tiles)" })
+  function createOlTileLayer(kind) {
+    const ol = window.ol;
+    const urls = {
+      osm: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      google: "https://mt1.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}",
+      googleSat: "https://mt1.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}",
+      esri: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+      offline: "/assets/tiles/{z}/{x}/{y}.png"
     };
+    const isOffline = kind === "offline";
+    return new ol.layer.Tile({
+      source: new ol.source.XYZ({
+        url: urls[kind] || urls.offline,
+        crossOrigin: isOffline ? null : "anonymous",
+        maxZoom: isOffline ? 14 : 19
+      })
+    });
   }
 
-  // --------------------------------------------------------------------------
-  // Custom Offline Canvas Heatmap Layer (Zero CDN)
-  // --------------------------------------------------------------------------
-  const OfflineHeatmapLayer = L.Layer.extend({
-    initialize: function (points, options) {
-      this._points = points || [];
-      L.setOptions(this, Object.assign({ radius: 34, blur: 18, maxOpacity: 0.72 }, options));
-    },
-    setLatLngs: function (pts) {
-      this._points = pts || [];
-      this._redraw();
-      return this;
-    },
-    onAdd: function (map) {
-      this._map = map;
-      if (!this._canvas) {
-        this._canvas = L.DomUtil.create("canvas", "leaflet-heatmap-layer leaflet-layer");
-        this._canvas.style.pointerEvents = "none";
-      }
-      map.getPanes().overlayPane.appendChild(this._canvas);
-      map.on("moveend zoomend resize", this._redraw, this);
-      this._redraw();
-    },
-    onRemove: function (map) {
-      if (this._canvas && this._canvas.parentNode) {
-        this._canvas.parentNode.removeChild(this._canvas);
-      }
-      map.off("moveend zoomend resize", this._redraw, this);
-      this._map = null;
-    },
-    _redraw: function () {
-      if (!this._map || !this._canvas) return;
-      const size = this._map.getSize();
-      const topLeft = this._map.containerPointToLayerPoint([0, 0]);
-      L.DomUtil.setPosition(this._canvas, topLeft);
-      this._canvas.width = size.x;
-      this._canvas.height = size.y;
-
-      const ctx = this._canvas.getContext("2d");
-      ctx.clearRect(0, 0, size.x, size.y);
-      if (!this._points.length) return;
-
-      const r = this.options.radius;
-      const off = document.createElement("canvas");
-      off.width = size.x;
-      off.height = size.y;
-      const octx = off.getContext("2d");
-
-      for (const p of this._points) {
-        const pt = this._map.latLngToContainerPoint([p[0], p[1]]);
-        if (pt.x < -r || pt.y < -r || pt.x > size.x + r || pt.y > size.y + r) continue;
-        const g = octx.createRadialGradient(pt.x, pt.y, 2, pt.x, pt.y, r);
-        g.addColorStop(0, "rgba(0,0,0,0.48)");
-        g.addColorStop(0.55, "rgba(0,0,0,0.18)");
-        g.addColorStop(1, "rgba(0,0,0,0)");
-        octx.fillStyle = g;
-        octx.beginPath();
-        octx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-        octx.fill();
-      }
-
-      const img = octx.getImageData(0, 0, size.x, size.y);
-      const d = img.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const a = d[i + 3];
-        if (!a) continue;
-        const t = Math.min(1, a / 215);
-        let R = 14, G = 165, B = 233;
-        if (t < 0.35) {
-          R = 14; G = 165; B = 233;
-        } else if (t < 0.65) {
-          R = 13; G = 148; B = 136;
-        } else if (t < 0.85) {
-          R = 245; G = 158; B = 11;
-        } else {
-          R = 225; G = 29; B = 72;
-        }
-        d[i] = R;
-        d[i + 1] = G;
-        d[i + 2] = B;
-        d[i + 3] = Math.round(t * 255 * this.options.maxOpacity);
-      }
-      ctx.putImageData(img, 0, 0);
-    }
-  });
-
-  // --------------------------------------------------------------------------
-  // Cached GIS Layers Loader (/api/gis/layers + Resilient Fallback)
-  // --------------------------------------------------------------------------
-  async function loadGisLayers(forceRefresh = false) {
-    const s = state.session || {};
-    const roleKey = `${s.username || "guest"}|${s.role || ""}`;
-    if (!forceRefresh && state.gisLayersCache && state.gisLayersCache.roleKey === roleKey) {
-      return state.gisLayersCache.data;
-    }
-
-    let raw = null;
-    try {
-      raw = await api("GET", "/api/gis/layers");
-    } catch {
-      raw = null;
-    }
-
-    let wardsRaw = raw?.wards || raw?.xaPhuong || [];
-    let destRaw = raw?.destinations || raw?.diemDen || raw?.points || [];
-    let partRaw = raw?.partners || raw?.services || raw?.dvDiKem || [];
-    const isAdmin = raw?.isAdmin !== undefined ? Boolean(raw.isAdmin) : (s.isAdmin === true);
-
-    if (!wardsRaw.length) {
-      try {
-        wardsRaw = await api("GET", "/api/catalog/XaPhuong");
-      } catch {
-        wardsRaw = state.lookups?.xaPhuong || [];
-      }
-    }
-    if (!destRaw.length) {
-      destRaw = state.lookups?.diemDen || [];
-    }
-    if (isAdmin && !partRaw.length) {
-      partRaw = state.lookups?.dvDiKem || [];
-    }
-
-    const wards = wardsRaw.map(w => {
-      const maXP = w.MaXP || w.maXP || w.id || "";
-      const tenXP = w.TenXP || w.tenXP || w.name || maXP;
-      const ring = normalizeRing(w.ShapeXP || w.shapeXP || w.polygon || w.rings || w.geometry?.coordinates);
-      let lat = Number(w.ViDo ?? w.viDo ?? w.lat);
-      let lng = Number(w.KinhDo ?? w.kinhDo ?? w.lng);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
-        const cen = ringCentroid(ring);
-        lat = cen ? cen[0] : NT_CENTER[0];
-        lng = cen ? cen[1] : NT_CENTER[1];
-      }
-      return {
-        ...w,
-        MaXP: maXP,
-        TenXP: tenXP,
-        ShapeXP: w.ShapeXP || w.shapeXP || "",
-        lat,
-        lng,
-        ring
-      };
-    });
-
-    const destinations = destRaw.map(d => {
-      const pt = resolvePointCoords(d, "ShapeDDDV");
-      const shape = d.ShapeDDDV || d.shapeDDDV || formatWktPoint(pt.lng, pt.lat);
-      const gioMo = (d.GioMo || d.gioMo || "07:30").slice(0, 5);
-      const gioDong = (d.GioDong || d.gioDong || "17:30").slice(0, 5);
-      return {
-        ...d,
-        MaDDDV: d.MaDDDV || d.maDDDV || d.id || "",
-        TenDDDV: d.TenDDDV || d.tenDDDV || d.title || "",
-        MaLoaiDDDV: d.MaLoaiDDDV || d.maLoaiDDDV || "",
-        TenLoaiDDDV: d.TenLoaiDDDV || d.tenLoaiDDDV || "",
-        ThoiLuongThamQuan: Number(d.ThoiLuongThamQuan ?? d.thoiLuongThamQuan ?? 60),
-        MaXP: d.MaXP || d.maXP || "",
-        TenXP: d.TenXP || d.tenXP || "",
-        GiaVe: Number(d.GiaVe ?? d.giaVe ?? 0),
-        SoGioMoCua: Number(d.SoGioMoCua ?? d.soGioMoCua ?? calcSoGioMoCua(gioMo, gioDong)),
-        lat: pt.lat,
-        lng: pt.lng,
-        GioMo: gioMo,
-        GioDong: gioDong,
-        ShapeDDDV: shape
-      };
-    });
-
-    const partners = isAdmin ? partRaw.map(p => {
-      const pt = resolvePointCoords(p, "ShapeDVDK");
-      const shape = p.ShapeDVDK || p.shapeDVDK || formatWktPoint(pt.lng, pt.lat);
-      return {
-        ...p,
-        MaDVDK: p.MaDVDK || p.maDVDK || p.id || "",
-        TenDVDK: p.TenDVDK || p.tenDVDK || p.title || "",
-        MaLoaiDVDK: p.MaLoaiDVDK || p.maLoaiDVDK || "",
-        TenLoaiDVDK: p.TenLoaiDVDK || p.tenLoaiDVDK || "",
-        MaXP: p.MaXP || p.maXP || "",
-        TenXP: p.TenXP || p.tenXP || "",
-        lat: pt.lat,
-        lng: pt.lng,
-        ChiPhi: Number(p.ChiPhi ?? p.chiPhi ?? 0),
-        ShapeDVDK: shape
-      };
-    }) : [];
-
-    // Precompute counts per ward
-    wards.forEach(w => {
-      w.destCount = destinations.filter(d => d.MaXP === w.MaXP).length;
-      w.partnerCount = partners.filter(p => p.MaXP === w.MaXP).length;
-    });
-
-    const normalized = { isAdmin, wards, destinations, partners };
-    state.gisLayersCache = { roleKey, data: normalized };
-    return normalized;
+  function buildFeatureGeoJson(features, name = "Dokkaebi Nha Trang GIS") {
+    return JSON.stringify({ type: "FeatureCollection", name, features }, null, 2);
   }
 
-  // --------------------------------------------------------------------------
-  // Spatial API Queries (/api/gis/ward, /api/gis/buffer, /api/gis/locate)
-  // --------------------------------------------------------------------------
-  async function queryWardReport(maXP, layersData) {
-    try {
-      const res = await api("GET", `/api/gis/ward/${encodeURIComponent(maXP)}`);
-      if (res) return res;
-    } catch {}
-    const w = layersData.wards.find(x => x.MaXP === maXP);
-    if (!w) throw new Error("Không tìm thấy Xã/Phường " + maXP);
-    const areaKm2 = w.ring.length >= 3 ? ringAreaKm2(w.ring) : 1.25;
-    const perimeterKm = w.ring.length >= 2 ? ringPerimeterKm(w.ring) : 4.5;
-    const dests = layersData.destinations.filter(d => d.MaXP === maXP);
-    const parts = layersData.isAdmin ? layersData.partners.filter(p => p.MaXP === maXP) : [];
-    const byCat = {};
-    dests.forEach(d => {
-      const k = d.TenLoaiDDDV || d.MaLoaiDDDV || "Khác";
-      byCat[k] = (byCat[k] || 0) + 1;
-    });
-    return {
-      maXP: w.MaXP,
-      tenXP: w.TenXP,
-      areaKm2: Number(areaKm2.toFixed(2)),
-      perimeterKm: Number(perimeterKm.toFixed(2)),
-      density: Number((dests.length / Math.max(0.05, areaKm2)).toFixed(2)),
-      countsByCat: byCat,
-      destinations: dests,
-      partners: parts
-    };
+  function buildFeatureKml(features, name = "Dokkaebi Nha Trang GIS") {
+    const pms = features.map((f, idx) => {
+      const p = f.properties || {};
+      const title = esc(p.title || p.name || p.id || `Feature ${idx + 1}`);
+      const desc = esc(p.detail || p.sub || "");
+      const g = f.geometry || {};
+      let geomXml = "";
+      if (g.type === "Point") {
+        geomXml = `<Point><coordinates>${g.coordinates[0]},${g.coordinates[1]},0</coordinates></Point>`;
+      } else if (g.type === "LineString") {
+        geomXml = `<LineString><tessellate>1</tessellate><coordinates>${g.coordinates.map(c => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LineString>`;
+      } else if (g.type === "Polygon" && g.coordinates?.[0]) {
+        geomXml = `<Polygon><outerBoundaryIs><LinearRing><coordinates>${g.coordinates[0].map(c => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
+      }
+      return `    <Placemark><name>${title}</name><description>${desc}</description>${geomXml}</Placemark>`;
+    }).join("\n");
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n  <Document>\n    <name>${esc(name)}</name>\n${pms}\n  </Document>\n</kml>`;
   }
 
-  async function queryBufferScan(lat, lng, radiusKm, layersData) {
-    try {
-      const incDv = layersData.isAdmin ? "1" : "0";
-      const res = await api("GET", `/api/gis/buffer?lat=${lat}&lng=${lng}&radiusKm=${radiusKm}&includeDv=${incDv}`);
-      if (res && Array.isArray(res.items || res.destinations || res.results)) {
-        if (!Array.isArray(res.items)) {
-          const dItems = (res.destinations || []).map(d => ({
-            ...d,
-            kind: "DD",
-            id: d.MaDDDV || d.id,
-            title: d.TenDDDV || d.title,
-            category: d.TenLoaiDDDV || d.MaLoaiDDDV || "",
-            giaVe: Number(d.GiaVe ?? d.giaVe ?? 0)
-          }));
-          const sItems = (res.services || []).map(p => ({
-            ...p,
-            kind: "DV",
-            id: p.MaDVDK || p.id,
-            title: p.TenDVDK || p.title,
-            category: `${p.TenLoaiDVDK || "DV đi kèm"}${p.ChiPhi ? ` • ${fmtMoney(p.ChiPhi)}` : ""}`
-          }));
-          res.items = [...dItems, ...sItems].sort((a, b) => Number(a.distKm || 0) - Number(b.distKm || 0));
-        }
-        return res;
-      }
-    } catch {}
-    const items = [];
-    layersData.destinations.forEach(d => {
-      const distKm = havKm([lat, lng], [d.lat, d.lng]);
-      if (distKm <= radiusKm) {
-        const roadKm = Number((distKm * 1.24).toFixed(2));
-        items.push({
-          kind: "DD",
-          id: d.MaDDDV,
-          title: d.TenDDDV,
-          category: d.TenLoaiDDDV || d.MaLoaiDDDV,
-          ward: d.TenXP,
-          giaVe: d.GiaVe,
-          lat: d.lat,
-          lng: d.lng,
-          distKm: Number(distKm.toFixed(3)),
-          distM: Math.round(distKm * 1000),
-          roadKm,
-          roadMins: Math.max(1, Math.round(roadKm / 26 * 60))
-        });
+  function buildFeatureGpx(features, name = "Dokkaebi Nha Trang Track") {
+    const wpts = [];
+    const trks = [];
+    features.forEach((f, idx) => {
+      const p = f.properties || {};
+      const title = esc(p.title || p.name || p.id || `Point ${idx + 1}`);
+      const g = f.geometry || {};
+      if (g.type === "Point") {
+        wpts.push(`  <wpt lat="${g.coordinates[1]}" lon="${g.coordinates[0]}"><name>${title}</name><desc>${esc(p.sub || "")}</desc></wpt>`);
+      } else if (g.type === "LineString") {
+        const pts = g.coordinates.map(c => `      <trkpt lat="${c[1]}" lon="${c[0]}"></trkpt>`).join("\n");
+        trks.push(`  <trk><name>${title}</name><trkseg>\n${pts}\n  </trkseg></trk>`);
       }
     });
-    if (layersData.isAdmin) {
-      layersData.partners.forEach(p => {
-        const distKm = havKm([lat, lng], [p.lat, p.lng]);
-        if (distKm <= radiusKm) {
-          const roadKm = Number((distKm * 1.24).toFixed(2));
-          items.push({
-            kind: "DV",
-            id: p.MaDVDK,
-            title: p.TenDVDK,
-            category: p.TenLoaiDVDK || "Đối tác DV",
-            ward: p.TenXP,
-            lat: p.lat,
-            lng: p.lng,
-            distKm: Number(distKm.toFixed(3)),
-            distM: Math.round(distKm * 1000),
-            roadKm,
-            roadMins: Math.max(1, Math.round(roadKm / 26 * 60))
-          });
-        }
-      });
-    }
-    items.sort((a, b) => a.distKm - b.distKm);
-    return { center: { lat, lng }, radiusKm, items };
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Dokkaebi OpenLayers WebGIS">\n  <metadata><name>${esc(name)}</name></metadata>\n${wpts.join("\n")}\n${trks.join("\n")}\n</gpx>`;
   }
 
-  async function queryLocate(lat, lng, layersData) {
-    try {
-      const res = await api("GET", `/api/gis/locate?lat=${lat}&lng=${lng}`);
-      if (res) {
-        const utm = toUtm49N(lat, lng);
-        return {
-          lat,
-          lng,
-          maXP: res.maXP || res.MaXP || res.ward?.MaXP || "",
-          tenXP: res.tenXP || res.TenXP || res.ward?.TenXP || "",
-          utm
-        };
-      }
-    } catch {}
-    const w = findWardAt(lat, lng, layersData.wards);
-    return {
-      lat,
-      lng,
-      maXP: w ? w.MaXP : "",
-      tenXP: w ? w.TenXP : "",
-      utm: toUtm49N(lat, lng)
-    };
-  }
-
-  // --------------------------------------------------------------------------
-  // GIS Exporters (GeoJSON / KML / GPX -> POST /api/gis/save-export + Blob)
-  // --------------------------------------------------------------------------
-  function xmlEsc(s) {
-    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  }
-
-  function buildGisExportContent(format, ctx) {
-    const { wards, destinations, partners, pins, segItems, showWards, showDests, showPartners, showRoutes, title } = ctx;
-    const features = [];
-
-    if (showWards && wards.length) {
-      wards.forEach(w => {
-        if (w.ring.length < 3) return;
-        const coords = w.ring.map(([la, ln]) => [Number(ln.toFixed(6)), Number(la.toFixed(6))]);
-        if (coords[0][0] !== coords[coords.length - 1][0] || coords[0][1] !== coords[coords.length - 1][1]) {
-          coords.push(coords[0]);
-        }
-        features.push({
-          type: "Feature",
-          properties: { layer: "XaPhuong", id: w.MaXP, name: w.TenXP, destCount: w.destCount || 0 },
-          geometry: { type: "Polygon", coordinates: [coords] }
-        });
-      });
-    }
-
-    if (showDests) {
-      const list = pins.some(p => p.kind === "DD") && ctx.mode !== "OVERVIEW"
-        ? pins.filter(p => p.kind === "DD")
-        : destinations.map(d => ({
-            id: d.MaDDDV,
-            title: d.TenDDDV,
-            sub: `${d.TenLoaiDDDV || d.MaLoaiDDDV} • ${d.TenXP || d.MaXP} • ${d.GioMo}–${d.GioDong} (${d.SoGioMoCua}h) • ${fmtGiaVe(d.GiaVe)}`,
-            lat: d.lat,
-            lng: d.lng,
-            category: d.MaLoaiDDDV,
-            giaVe: d.GiaVe
-          }));
-      list.forEach(p => {
-        features.push({
-          type: "Feature",
-          properties: { layer: "DiemDenDichVu", id: p.id, name: p.title, info: p.sub || "", category: p.category || "", giaVe: p.giaVe ?? 0 },
-          geometry: { type: "Point", coordinates: [Number(p.lng.toFixed(6)), Number(p.lat.toFixed(6))] }
-        });
-      });
-    }
-
-    if (showPartners && partners.length) {
-      partners.forEach(p => {
-        features.push({
-          type: "Feature",
-          properties: { layer: "DVDiKem", id: p.MaDVDK, name: p.TenDVDK, info: `${p.TenLoaiDVDK || p.MaLoaiDVDK} • ${p.TenXP || p.MaXP} • ${fmtMoney(p.ChiPhi)}` },
-          geometry: { type: "Point", coordinates: [Number(p.lng.toFixed(6)), Number(p.lat.toFixed(6))] }
-        });
-      });
-    }
-
-    if (showRoutes && segItems.length) {
-      segItems.forEach((it, idx) => {
-        if (!it || !it.pts || it.pts.length < 2) return;
-        features.push({
-          type: "Feature",
-          properties: { layer: "RouteSegment", index: idx + 1, mode: it.kind, label: it.seg?.label || `Chặng ${idx + 1}` },
-          geometry: { type: "LineString", coordinates: it.pts.map(([la, ln]) => [Number(ln.toFixed(6)), Number(la.toFixed(6))]) }
-        });
-      });
-    }
-
-    if (format === "geojson") {
-      return JSON.stringify({ type: "FeatureCollection", name: title || "NhaTrang_GIS", features }, null, 2);
-    }
-
-    if (format === "kml") {
-      const placemarks = features.map(f => {
-        const g = f.geometry;
-        let geomXml = "";
-        if (g.type === "Point") {
-          geomXml = `<Point><coordinates>${g.coordinates[0]},${g.coordinates[1]},0</coordinates></Point>`;
-        } else if (g.type === "LineString") {
-          geomXml = `<LineString><coordinates>${g.coordinates.map(c => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LineString>`;
-        } else if (g.type === "Polygon") {
-          geomXml = `<Polygon><outerBoundaryIs><LinearRing><coordinates>${g.coordinates[0].map(c => `${c[0]},${c[1]},0`).join(" ")}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
-        }
-        return `<Placemark><name>${xmlEsc(f.properties.name || f.properties.label || f.properties.id)}</name><description>${xmlEsc(f.properties.info || f.properties.layer)}</description>${geomXml}</Placemark>`;
-      }).join("\n    ");
-      return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n  <Document>\n    <name>${xmlEsc(title || "Nha Trang GIS Export")}</name>\n    ${placemarks}\n  </Document>\n</kml>`;
-    }
-
-    // GPX
-    const wpts = features.filter(f => f.geometry.type === "Point").map(f =>
-      `<wpt lat="${f.geometry.coordinates[1]}" lon="${f.geometry.coordinates[0]}"><name>${xmlEsc(f.properties.name || f.properties.id)}</name><desc>${xmlEsc(f.properties.info)}</desc></wpt>`
-    ).join("\n  ");
-    const trks = features.filter(f => f.geometry.type === "LineString").map(f =>
-      `<trk><name>${xmlEsc(f.properties.label)}</name><trkseg>${f.geometry.coordinates.map(c => `<trkpt lat="${c[1]}" lon="${c[0]}"></trkpt>`).join("")}</trkseg></trk>`
-    ).join("\n  ");
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Dokkaebi Travel Nha Trang Maritime Studio" xmlns="http://www.topografix.com/GPX/1/1">\n  ${wpts}\n  ${trks}\n</gpx>`;
-  }
-
-  function triggerBlobDownload(filename, content, mime) {
-    const blob = new Blob([content], { type: mime });
+  function triggerDownloadText(filename, mime, content) {
+    const blob = new Blob(["\uFEFF" + content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -657,11 +229,110 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  // --------------------------------------------------------------------------
-  // REAL GIS WORKBENCH VIEW
-  // --------------------------------------------------------------------------
+  function fallbackClientLayersFromLookups() {
+    const lu = state.lookups || {};
+    const xpMap = new Map((lu.xaPhuong || []).map(x => [x.MaXP, x]));
+    const wards = (lu.xaPhuong || []).map(w => ({
+      ...w,
+      TenLoai: "Xã / Phường",
+      ring: normalizeRing(w.ShapeXP || w.ring)
+    }));
+    const destinations = (lu.diemDen || []).map(d => {
+      const pt = resolvePointCoords(d, "ShapeDDDV");
+      return {
+        ...d,
+        ViDo: pt.lat,
+        KinhDo: pt.lng,
+        TenXP: d.TenXP || xpMap.get(d.MaXP)?.TenXP || d.MaXP || ""
+      };
+    });
+    const partners = (lu.dvDiKem || []).map(p => {
+      const pt = resolvePointCoords(p, "ShapeDVDK");
+      return {
+        ...p,
+        ViDo: pt.lat,
+        KinhDo: pt.lng,
+        TenXP: p.TenXP || xpMap.get(p.MaXP)?.TenXP || p.MaXP || ""
+      };
+    });
+    return { wards, destinations, partners };
+  }
+
+  async function loadGisLayers(force = false) {
+    if (!force && state.gisLayersCache) return state.gisLayersCache;
+    try {
+      const data = await api("GET", "/api/gis/layers");
+      const fallback = fallbackClientLayersFromLookups();
+      const wards = (data.wards || fallback.wards || []).map(w => {
+        const ring = normalizeRing(w.ring || w.ShapeXP);
+        return {
+          ...w,
+          ring,
+          areaKm2: w.areaKm2 ?? Number(ringAreaKm2(ring).toFixed(2)),
+          perimeterKm: w.perimeterKm ?? Number(ringPerimeterKm(ring).toFixed(2))
+        };
+      });
+      const destinations = (data.destinations || fallback.destinations || []).map(d => {
+        const pt = resolvePointCoords(d, "ShapeDDDV");
+        return { ...d, ViDo: pt.lat, KinhDo: pt.lng };
+      });
+      const partners = (data.partners || fallback.partners || []).map(p => {
+        const pt = resolvePointCoords(p, "ShapeDVDK");
+        return { ...p, ViDo: pt.lat, KinhDo: pt.lng };
+      });
+      state.gisLayersCache = { wards, destinations, partners };
+    } catch {
+      const fb = fallbackClientLayersFromLookups();
+      fb.wards.forEach(w => {
+        w.areaKm2 = Number(ringAreaKm2(w.ring).toFixed(2));
+        w.perimeterKm = Number(ringPerimeterKm(w.ring).toFixed(2));
+      });
+      state.gisLayersCache = fb;
+    }
+    return state.gisLayersCache;
+  }
+
+  function buildOlMapCanvasSnapshot(olMap, cb) {
+    olMap.once("rendercomplete", () => {
+      const size = olMap.getSize() || [1000, 640];
+      const mapCanvas = document.createElement("canvas");
+      mapCanvas.width = size[0];
+      mapCanvas.height = size[1];
+      const mapCtx = mapCanvas.getContext("2d");
+      mapCtx.fillStyle = "#DCE8F2";
+      mapCtx.fillRect(0, 0, size[0], size[1]);
+
+      const canvases = olMap.getViewport().querySelectorAll(".ol-layer canvas, canvas.ol-layer");
+      Array.prototype.forEach.call(canvases, (canvas) => {
+        if (canvas.width > 0) {
+          const opacity = canvas.parentNode?.style?.opacity || canvas.style?.opacity || "1";
+          mapCtx.globalAlpha = Number(opacity) || 1;
+          const transform = canvas.style.transform;
+          let matrix = [1, 0, 0, 1, 0, 0];
+          if (transform) {
+            const m = transform.match(/^matrix\(([^\(]*)\)$/);
+            if (m) matrix = m[1].split(",").map(Number);
+          }
+          mapCtx.setTransform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
+          try {
+            mapCtx.drawImage(canvas, 0, 0);
+          } catch {}
+        }
+      });
+      mapCtx.setTransform(1, 0, 0, 1, 0, 0);
+      mapCtx.globalAlpha = 1;
+      cb(mapCanvas);
+    });
+    olMap.renderSync();
+  }
+
+  // ==========================================================================
+  // OPENLAYERS WEBGIS WORKBENCH (DauQuangLoc 3-Panel + Action Bar + 2-Col Dock)
+  // ==========================================================================
   window.renderGisWorkbenchView = async function renderGisWorkbenchView(root, arg = "DD_ALL") {
-    await refreshLookups();
+    if (!state.lookups) await refreshLookups();
+    else refreshLookups().catch(() => {});
+
     const s = state.session || {};
     const isGuest = Boolean(s.isGuest);
     const isAdmin = s.isAdmin === true;
@@ -676,11 +347,33 @@
       : (s.isKH && s.maKH ? lts.filter(x => !x.MaKH || x.MaKH === s.maKH) : lts);
     const hasDraft = Boolean(state.draftItinerary) && !isGuest;
 
+    let initMode = "OVERVIEW";
+    let initLtMode = hasDraft ? "DRAFT_PREVIEW" : (allowedLts[0] ? `LT:${allowedLts[0].MaLT}` : "");
+    let initKhMode = (s.isKH && s.maKH)
+      ? `KH:${s.maKH}`
+      : (state.lookups?.khachHang?.[0] ? `KH:${state.lookups.khachHang[0].MaKH}` : "");
+
+    const argStr = String(arg || "DD_ALL").trim();
+    if (argStr === "DRAFT_PREVIEW" && hasDraft) {
+      initMode = "ITINERARY";
+      initLtMode = "DRAFT_PREVIEW";
+    } else if (argStr.startsWith("LT:") && !isGuest) {
+      initMode = "ITINERARY";
+      initLtMode = argStr;
+    } else if (argStr.startsWith("KH:") && !isGuest) {
+      initMode = "CUSTOMER";
+      initKhMode = argStr;
+    } else if (argStr === "DV_ALL" && isAdmin) {
+      initMode = "PARTNERS";
+    } else if (argStr === "XP_ALL" && isAdmin) {
+      initMode = "WARDS";
+    }
+
     const modeOpts = [
       `<option value="OVERVIEW">1. Tổng quan Điểm đến dịch vụ</option>`,
       ...(!isGuest ? [
         `<option value="ITINERARY">2. Lộ trình theo Mã LT</option>`,
-        `<option value="CUSTOMER">3. Tổng hợp ĐĐDV theo Khách hàng</option>`
+        `<option value="CUSTOMER">3. Tổng hợp ĐĐDV theo KH</option>`
       ] : []),
       ...(isAdmin ? [
         `<option value="PARTNERS">4. Đối tác dịch vụ đi kèm</option>`,
@@ -690,1680 +383,1516 @@
 
     const ltOpts = [
       ...(hasDraft ? [`<option value="DRAFT_PREVIEW">Bản nháp chưa lưu</option>`] : []),
-      ...allowedLts.map(x => {
-        const custName = x.TenKhach || x.TenKH || x.MaKH || "";
-        const datePart = x.NgayBD ? fmtDateVn(x.NgayBD) : "";
-        const kmPart = x.QuangDuong ? `${Number(x.QuangDuong).toFixed(1)} km` : "";
-        const meta = [datePart, kmPart].filter(Boolean).join(" • ");
-        return `<option value="LT:${esc(x.MaLT)}">${esc(x.MaLT)} — ${esc(custName)}${meta ? ` • ${esc(meta)}` : ""}</option>`;
-      })
+      ...allowedLts.map(x => `<option value="LT:${esc(x.MaLT)}">${esc(x.MaLT)} — ${esc(x.TenKhach || x.MaKH)}</option>`)
     ];
 
     const khOpts = (s.isAdmin || s.isNV)
       ? (state.lookups?.khachHang || []).map(k => `<option value="KH:${esc(k.MaKH)}">${esc(k.MaKH)} — ${esc(k.HoTen)}</option>`)
-      : (s.isKH && s.maKH
-          ? [`<option value="KH:${esc(s.maKH)}">Lịch trình của tôi</option>`]
-          : []);
+      : (s.isKH && s.maKH ? [`<option value="KH:${esc(s.maKH)}">Lịch trình của tôi</option>`] : []);
 
-    const catPills = [
-      { code: "", label: "Tất cả" },
-      { code: "DT", label: "DT" },
-      { code: "BD", label: "BD" },
-      { code: "AT", label: "AT" },
-      { code: "GT", label: "GT" },
-      { code: "TB", label: "TB" },
-      { code: "MS", label: "MS" }
-    ];
-
-    const workbenchHtml = `
-      <div class="gis-workbench">
-        <div class="gis-toolbar">
-          <div class="gis-toolbar-group">
-            <button class="btn btn-outline btn-sm" id="gisToggleLeft" title="Ẩn/Hiện bảng Lớp bản đồ & Công cụ GIS">
-              ${ico("layers", 15)} Lớp &amp; Công cụ
-            </button>
-            ${hasDraft ? `<button class="btn btn-accent btn-sm" id="mapBackDraft">${ico("chevronLeft", 14)} Quay lại Bản nháp</button>` : ""}
-            <select id="mapMode" title="Chế độ dữ liệu GIS">${modeOpts.join("")}</select>
-            <span id="mapLtWrap" class="hidden">
-              <select id="mapLtSel" title="Chọn Mã lịch trình">${ltOpts.length ? ltOpts.join("") : `<option value="">Chưa có lịch trình</option>`}</select>
-            </span>
-            <span id="mapKhWrap" class="hidden">
-              <select id="mapKhSel" ${s.isKH ? "disabled" : ""} title="Chọn Khách hàng">${khOpts.length ? khOpts.join("") : `<option value="">Chưa có khách hàng</option>`}</select>
-            </span>
-          </div>
-
-          <div class="gis-toolbar-group">
-            <button class="btn btn-teal btn-sm" id="gisLiveGpsBtn" title="Bật/tắt định vị GPS cá nhân thời gian thực">${ico("target", 14)} Vị trí thực</button>
-            <button class="btn btn-outline btn-sm" id="gisSimMoveBtn" title="Mô phỏng chuyển động trên bản đồ">${ico("route", 14)} Mô phỏng di chuyển</button>
-            <select id="mapLayer" title="Chọn lớp nền bản đồ">
-              <option value="google">Google Maps</option>
-              <option value="googleSat">Google Vệ tinh</option>
-              <option value="esri">Esri Street Map</option>
-              <option value="osm">OpenStreetMap</option>
-              <option value="offline">Bản đồ Ngoại tuyến</option>
-            </select>
-            <div class="gis-dropdown">
-              <button class="btn btn-outline btn-sm" id="gisExportBtn">${ico("download", 14)} Xuất GIS ▾</button>
-              <div class="gis-dropdown-menu hidden" id="gisExportMenu">
-                <button class="gis-dropdown-item" data-fmt="geojson"><span>GeoJSON</span><span class="badge badge-blue">.geojson</span></button>
-                <button class="gis-dropdown-item" data-fmt="kml"><span>Google Earth KML</span><span class="badge badge-teal">.kml</span></button>
-                <button class="gis-dropdown-item" data-fmt="gpx"><span>GPS Exchange GPX</span><span class="badge badge-orange">.gpx</span></button>
-              </div>
-            </div>
-            <button class="btn btn-blue btn-sm" id="mapReload" title="Tải lại dữ liệu GIS">${ico("refresh", 14)}</button>
-            <button class="btn btn-outline btn-sm" id="gisToggleRight" title="Ẩn/Hiện bảng Chỉ dẫn & Phân tích">
-              ${ico("sliders", 15)} Thanh tra
-            </button>
-          </div>
-        </div>
-
-        <div class="gis-workspace">
-          <!-- Left GIS TOC & Spatial Tools Drawer -->
-          <aside class="gis-drawer-left" id="gisLeftDrawer">
-            <div class="mob-drawer-head">
-              <strong>Lớp bản đồ &amp; Công cụ GIS</strong>
-              <button type="button" class="btn btn-outline btn-xs" id="mobGisCloseLeft">${ico("x", 13)} Đóng</button>
-            </div>
-            <div class="gis-section">
-              <div class="gis-section-title">
-                <span>Lớp bản đồ</span>
-                <span class="badge badge-blue">${layersData.wards.length} XP</span>
-              </div>
-
-              <div class="toc-item">
-                <label class="toc-check">
-                  <input type="checkbox" id="tocWards" checked />
-                  <span>Ranh giới 11 Xã/Phường</span>
-                </label>
-                <div class="toc-sub-row">
-                  <span>Độ mờ:</span>
-                  <input type="range" id="tocWardOpacity" min="10" max="85" value="35" />
-                  <span id="tocWardOpVal" class="tabular" style="min-width:30px;text-align:right">35%</span>
-                </div>
-                <div class="choropleth-legend" title="Mật độ điểm đến theo Xã/Phường">
-                  <div class="choro-chip"><span class="choro-swatch" style="background:#E2E8F0"></span>0</div>
-                  <div class="choro-chip"><span class="choro-swatch" style="background:#BAE6FD"></span>1–2</div>
-                  <div class="choro-chip"><span class="choro-swatch" style="background:#38BDF8"></span>3–4</div>
-                  <div class="choro-chip"><span class="choro-swatch" style="background:#0284C7"></span>5+</div>
-                </div>
-              </div>
-
-              <div class="toc-item">
-                <label class="toc-check">
-                  <input type="checkbox" id="tocDests" checked />
-                  <span>Điểm đến dịch vụ</span>
-                </label>
-                <div class="pill-filter-row" id="tocCatPills">
-                  ${catPills.map((c, idx) => `<button type="button" class="cat-pill ${idx === 0 ? "active" : ""}" data-cat="${c.code}">${c.label}</button>`).join("")}
-                </div>
-              </div>
-
-              ${layersData.isAdmin ? `
-              <div class="toc-item" id="tocPartnersItem">
-                <label class="toc-check">
-                  <input type="checkbox" id="tocPartners" />
-                  <span>Đối tác dịch vụ đi kèm</span>
-                </label>
-              </div>` : ""}
-
-              <div class="toc-item">
-                <label class="toc-check">
-                  <input type="checkbox" id="tocRoutes" checked />
-                  <span>Tuyến đường / Biển / Cáp treo</span>
-                </label>
-              </div>
-
-              <div class="toc-item">
-                <label class="toc-check">
-                  <input type="checkbox" id="tocHeat" />
-                  <span>Bản đồ nhiệt mật độ</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="gis-section">
-              <div class="gis-section-title">
-                <span>Công cụ GIS</span>
-                <button class="btn btn-ghost btn-xs" id="gisClearAnalysis" title="Xóa kết quả đo & vùng đệm">${ico("trash", 12)} Xóa</button>
-              </div>
-              <div class="spatial-tool-grid" id="gisToolGrid">
-                <button type="button" class="tool-btn active" data-tool="identify">${ico("target", 14)} Tra cứu</button>
-                <button type="button" class="tool-btn" data-tool="buffer">${ico("compass", 14)} Vùng đệm</button>
-                <button type="button" class="tool-btn" data-tool="measureDist">${ico("ruler", 14)} Đo độ dài</button>
-                <button type="button" class="tool-btn" data-tool="measureArea">${ico("polygon", 14)} Đo diện tích</button>
-              </div>
-
-              <div id="gisBufferOpts" class="hidden" style="margin-top:9px">
-                <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:5px">Bán kính quét:</div>
-                <div class="pill-filter-row" id="gisRadiusPills">
-                  ${[0.5, 1, 2, 3, 5].map(km => `<button type="button" class="cat-pill ${km === 2 ? "active" : ""}" data-km="${km}">${km} km</button>`).join("")}
-                </div>
-                <div style="font-size:11px;color:var(--text-subtle);margin-top:6px">Bấm vào bản đồ hoặc nút trong popup để quét vùng đệm.</div>
-              </div>
-            </div>
-          </aside>
-
-          <!-- Central Leaflet Canvas -->
-          <div class="gis-canvas-wrap">
-            <div class="map-box" id="leafletMap"></div>
-            <div class="gis-float-readout hidden" id="gisFloatReadout"></div>
-            <div class="mob-gis-action-bar" id="mobGisActionBar">
-              <button type="button" class="mob-gis-act-btn" id="mobGisBtnLayers">${ico("layers", 15)}<span>Lớp</span></button>
-              <button type="button" class="mob-gis-act-btn" id="mobGisBtnBuffer">${ico("compass", 15)}<span>Vùng đệm</span></button>
-              <button type="button" class="mob-gis-act-btn" id="mobGisBtnMeasure">${ico("ruler", 15)}<span>Đo đạc</span></button>
-              <button type="button" class="mob-gis-act-btn primary" id="mobGisBtnSheet">${ico("sliders", 15)}<span>Chi tiết ▲</span></button>
-            </div>
-          </div>
-
-          <!-- Right Spatial Inspector & Directions Drawer -->
-          <aside class="gis-drawer-right" id="gisRightDrawer">
-            <div class="gis-inspector-head">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-                <div style="font-size:12.5px;font-weight:800;color:var(--navy-900);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1" id="mapSummaryTitle">
-                  Bản đồ GIS Nha Trang
-                </div>
-                <button type="button" class="btn btn-outline btn-xs mob-only-inline" id="mobGisCloseRight" title="Thu gọn bảng chi tiết">${ico("x", 13)} Thu gọn</button>
-              </div>
-              <div class="tab-bar" style="width:100%;display:grid;grid-template-columns:1fr 1fr;margin-bottom:8px">
-                <button type="button" class="tab-btn active" id="gisTabBtnDir">Chỉ dẫn &amp; Điểm đến</button>
-                <button type="button" class="tab-btn" id="gisTabBtnAna">Phân tích không gian</button>
-              </div>
-            </div>
-
-            <div class="gis-inspector-body" id="gisTabDir">
-              <div id="mapDirectionsWrap" class="map-directions-wrap hidden">
-                <div class="map-dir-header">
-                  <span>${ico("route", 14)} Hướng dẫn lối đi</span>
-                  <button class="btn btn-outline btn-xs hidden" id="mapOsrmBtn" title="Tinh chỉnh đường bộ theo OSRM trực tuyến">OSRM</button>
-                </div>
-                <div id="mapDirectionsList" class="map-directions-list"></div>
-              </div>
-
-              <div class="table-wrap map-points-wrap">
-                <table class="data-table">
-                  <thead><tr><th>#</th><th>Tên địa điểm</th><th>Thông tin</th></tr></thead>
-                  <tbody id="mapListTb"></tbody>
-                </table>
-              </div>
-
-              <pre id="mapDetail" class="map-detail-box"></pre>
-              <div class="action-row" style="margin-top:0">
-                <button class="btn btn-blue btn-sm" id="mapGMapBtn">${ico("external", 13)} Google Maps</button>
-                <button class="btn btn-accent btn-sm hidden" id="mapOpenObjBtn">${ico("edit", 13)} Mở quản lý</button>
-              </div>
-            </div>
-
-            <div class="gis-inspector-body hidden" id="gisTabAna">
-              <div id="gisSpatialEmpty" class="spatial-report-card" style="text-align:center;color:var(--text-subtle);padding:22px 14px">
-                <div style="margin-bottom:6px;color:var(--azure-600)">${ico("compass", 24)}</div>
-                <b style="color:var(--navy-900);display:block;margin-bottom:4px">Chưa có phân tích không gian</b>
-                Chọn công cụ <b>Tra cứu</b> rồi bấm vào đa giác Xã/Phường, hoặc chọn <b>Vùng đệm (Buffer)</b> rồi bấm lên bản đồ để quét đối tượng lân cận.
-              </div>
-              <div id="gisSpatialReport" class="hidden"></div>
-            </div>
-          </aside>
-        </div>
-
-        <!-- Bottom GIS Coordinate Bar -->
-        <div class="gis-statusbar" id="gisStatusBar">
-          <span>WGS84: <b id="sbWgs">12.2405°N, 109.1925°E</b></span>
-          <span>DMS: <b id="sbDms">12°14'25.8"N, 109°11'33.0"E</b></span>
-          <span>UTM 49N (EPSG:32649): <b id="sbUtm">303455E, 1353762N</b></span>
-          <span>Xã/Phường: <b id="sbWard">Đang xác định...</b></span>
-          <span>Zoom: <b id="sbZoom">13</b></span>
-        </div>
-      </div>`;
+    const wardsList = layersData.wards || [];
+    const ddTypes = state.lookups?.loaiDDDV || [];
+    const isMobInit = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 820px)").matches;
 
     renderShell(
       {
-        title: "GIS Workbench & Phân tích không gian TP. Nha Trang",
-        sub: "Hệ tọa độ WGS84 / UTM Zone 49N • 11 Xã/Phường • Buffer • Đo đạc & Xuất GeoJSON/KML/GPX",
-        fullBleed: true
+        title: "Hệ thống WebGIS TP. Nha Trang (OpenLayers)",
+        sub: "Không gian 3 vùng theo chuẩn WebGIS: Tìm kiếm • Bản đồ OpenLayers & Công cụ GIS • Lớp dữ liệu & Lộ trình",
+        fullBleed: true,
+        actionsHtml: `<button type="button" class="btn btn-amber btn-sm" id="olAdvSearchTopBtn">${ico("search", 14)} Tìm nâng cao</button>`
       },
-      workbenchHtml
-    );
-
-    // References
-    const selMode = document.getElementById("mapMode");
-    const ltWrap = document.getElementById("mapLtWrap");
-    const selLt = document.getElementById("mapLtSel");
-    const khWrap = document.getElementById("mapKhWrap");
-    const selKh = document.getElementById("mapKhSel");
-    const dirWrap = document.getElementById("mapDirectionsWrap");
-    const dirList = document.getElementById("mapDirectionsList");
-    const osrmBtn = document.getElementById("mapOsrmBtn");
-    const leftDrawer = document.getElementById("gisLeftDrawer");
-    const rightDrawer = document.getElementById("gisRightDrawer");
-    const floatReadout = document.getElementById("gisFloatReadout");
-
-    // Resolve initial mode from arg
-    const rawArg = String(arg || "DD_ALL").trim();
-    let initMode = "OVERVIEW";
-    let initLt = "";
-    let initKh = "";
-    let focusDestId = "";
-
-    if (rawArg.startsWith("DD:") && rawArg.length > 3) {
-      initMode = "OVERVIEW";
-      focusDestId = rawArg.slice(3);
-    } else if (rawArg === "DRAFT_PREVIEW" && !isGuest) {
-      initMode = "ITINERARY";
-      initLt = hasDraft ? "DRAFT_PREVIEW" : "";
-    } else if (rawArg.startsWith("LT:") && !isGuest) {
-      initMode = "ITINERARY";
-      initLt = rawArg;
-    } else if (rawArg === "ITINERARY" && !isGuest) {
-      initMode = "ITINERARY";
-    } else if (rawArg.startsWith("KH:") && !isGuest) {
-      initMode = "CUSTOMER";
-      initKh = (s.isKH && s.maKH) ? ("KH:" + s.maKH) : rawArg;
-    } else if (rawArg === "CUSTOMER" && !isGuest) {
-      initMode = "CUSTOMER";
-    } else if ((rawArg === "DV_ALL" || rawArg === "PARTNERS") && isAdmin) {
-      initMode = "PARTNERS";
-    } else if ((rawArg === "XP_ALL" || rawArg === "WARDS") && isAdmin) {
-      initMode = "WARDS";
-    }
-
-    if ([...selMode.options].some(o => o.value === initMode)) selMode.value = initMode;
-    if (initLt && [...selLt.options].some(o => o.value === initLt)) selLt.value = initLt;
-    if (initKh && [...selKh.options].some(o => o.value === initKh)) selKh.value = initKh;
-
-    const syncContextPickers = () => {
-      const m = selMode.value;
-      ltWrap.classList.toggle("hidden", m !== "ITINERARY");
-      khWrap.classList.toggle("hidden", m !== "CUSTOMER");
-      if (m === "ITINERARY" && !selLt.value && selLt.options.length > 0) selLt.selectedIndex = 0;
-      if (m === "CUSTOMER" && !selKh.value && selKh.options.length > 0) selKh.selectedIndex = 0;
-    };
-    syncContextPickers();
-
-    // Init Leaflet Map with smooth Canvas renderer (instant zoom prevents detached pane race)
-    const map = L.map("leafletMap", { zoomControl: true, preferCanvas: true, zoomAnimation: false, fadeAnimation: false }).setView(NT_CENTER, 13);
-    state.currentMap = map;
-
-    const baseLayers = createBaseLayers();
-    const selLayer = document.getElementById("mapLayer");
-    let activeKey = navigator.onLine === false ? "offline" : "google";
-    selLayer.value = activeKey;
-    let curTileLayer = baseLayers[activeKey].addTo(map);
-    let tileErrCount = 0;
-
-    const switchTileLayer = (key, silent = false) => {
-      const nextKey = baseLayers[key] ? key : "offline";
-      if (curTileLayer) map.removeLayer(curTileLayer);
-      activeKey = nextKey;
-      selLayer.value = nextKey;
-      tileErrCount = 0;
-      curTileLayer = baseLayers[nextKey].addTo(map);
-      if (nextKey === "offline" && map.getZoom() < 11) map.setZoom(12);
-      if (osrmBtn) {
-        const hasRoadSegs = segItems.some(it => it && it.kind === "road");
-        osrmBtn.classList.toggle("hidden", !activeDirections.length || !hasRoadSegs || navigator.onLine === false || activeKey === "offline");
-      }
-      if (!silent && nextKey === "offline") showToast("Đang hiển thị Bản đồ Offline Nha Trang (214 tiles).", "ok");
-    };
-
-    Object.entries(baseLayers).forEach(([key, layer]) => {
-      if (key === "offline") return;
-      layer.on("tileerror", () => {
-        if (activeKey !== key) return;
-        tileErrCount++;
-        if (tileErrCount >= 3) {
-          switchTileLayer("offline", true);
-          showToast("Không tải được lớp trực tuyến — đã tự chuyển sang Bản đồ Offline Nha Trang.", "ok");
-        }
-      });
-    });
-    selLayer.onchange = (e) => switchTileLayer(e.target.value, true);
-
-    // Layer Groups
-    const wardGroup = L.layerGroup().addTo(map);
-    const routeGroup = L.layerGroup().addTo(map);
-    const destGroup = L.layerGroup().addTo(map);
-    const partnerGroup = L.layerGroup();
-    const highlightGroup = L.layerGroup().addTo(map);
-    const analysisGroup = L.layerGroup().addTo(map);
-    const heatLayer = new OfflineHeatmapLayer([], { radius: 36 });
-
-    // Workbench State
-    let curPin = null;
-    let markers = [];
-    let currentPins = [];
-    let segItems = [];
-    let activeDirections = [];
-    let activeTool = "identify";
-    let bufferRadiusKm = 2;
-    let activeCatFilter = "";
-    let wardOpacity = 0.35;
-    let measurePoints = [];
-    let selectedWardPoly = null;
-
-    // Inspector Tabs
-    const switchInspectorTab = (tab) => {
-      const isDir = tab === "dir";
-      document.getElementById("gisTabBtnDir").classList.toggle("active", isDir);
-      document.getElementById("gisTabBtnAna").classList.toggle("active", !isDir);
-      document.getElementById("gisTabDir").classList.toggle("hidden", !isDir);
-      document.getElementById("gisTabAna").classList.toggle("hidden", isDir);
-    };
-    document.getElementById("gisTabBtnDir").onclick = () => switchInspectorTab("dir");
-    document.getElementById("gisTabBtnAna").onclick = () => switchInspectorTab("ana");
-
-    // Drawer Toggles (Desktop + Mobile Sheet/Drawer)
-    const isMobViewport = () => window.matchMedia && window.matchMedia("(max-width: 820px)").matches;
-    const syncMobGisSheetBtn = () => {
-      const btn = document.getElementById("mobGisBtnSheet");
-      if (!btn) return;
-      const open = rightDrawer.classList.contains("mob-sheet-open");
-      btn.querySelector("span").textContent = open ? "Thu gọn ▼" : "Chi tiết ▲";
-    };
-    const openMobRightSheet = () => {
-      if (!isMobViewport()) return;
-      leftDrawer.classList.remove("mob-sheet-open");
-      rightDrawer.classList.remove("collapsed");
-      rightDrawer.classList.add("mob-sheet-open");
-      syncMobGisSheetBtn();
-    };
-    document.getElementById("gisToggleLeft").onclick = () => {
-      if (isMobViewport()) {
-        rightDrawer.classList.remove("mob-sheet-open");
-        leftDrawer.classList.toggle("mob-sheet-open");
-        syncMobGisSheetBtn();
-      } else {
-        leftDrawer.classList.toggle("collapsed");
-      }
-      setTimeout(() => map.invalidateSize(), 200);
-    };
-    document.getElementById("gisToggleRight").onclick = () => {
-      if (isMobViewport()) {
-        leftDrawer.classList.remove("mob-sheet-open");
-        rightDrawer.classList.toggle("mob-sheet-open");
-        syncMobGisSheetBtn();
-      } else {
-        rightDrawer.classList.toggle("collapsed");
-      }
-      setTimeout(() => map.invalidateSize(), 200);
-    };
-    document.getElementById("mobGisCloseLeft")?.addEventListener("click", () => {
-      leftDrawer.classList.remove("mob-sheet-open");
-    });
-    document.getElementById("mobGisCloseRight")?.addEventListener("click", () => {
-      rightDrawer.classList.remove("mob-sheet-open");
-      syncMobGisSheetBtn();
-    });
-    document.getElementById("mobGisBtnLayers")?.addEventListener("click", () => {
-      rightDrawer.classList.remove("mob-sheet-open");
-      leftDrawer.classList.toggle("mob-sheet-open");
-      syncMobGisSheetBtn();
-    });
-    document.getElementById("mobGisBtnBuffer")?.addEventListener("click", () => {
-      leftDrawer.classList.remove("mob-sheet-open");
-      rightDrawer.classList.remove("mob-sheet-open");
-      syncMobGisSheetBtn();
-      const next = activeTool === "buffer" ? "identify" : "buffer";
-      setActiveTool(next);
-      document.getElementById("mobGisBtnBuffer").classList.toggle("active", next === "buffer");
-      document.getElementById("mobGisBtnMeasure")?.classList.remove("active");
-      showToast(next === "buffer" ? `Chạm vào bản đồ để quét vùng đệm ${bufferRadiusKm} km.` : "Đã trở về chế độ Tra cứu.", "ok");
-    });
-    document.getElementById("mobGisBtnMeasure")?.addEventListener("click", () => {
-      leftDrawer.classList.remove("mob-sheet-open");
-      rightDrawer.classList.remove("mob-sheet-open");
-      syncMobGisSheetBtn();
-      const next = activeTool === "measureDist" ? "measureArea" : (activeTool === "measureArea" ? "identify" : "measureDist");
-      setActiveTool(next);
-      document.getElementById("mobGisBtnMeasure").classList.toggle("active", next !== "identify");
-      document.getElementById("mobGisBtnBuffer")?.classList.remove("active");
-      const msg = next === "measureDist" ? "Chế độ Đo độ dài: chạm các điểm trên bản đồ." : (next === "measureArea" ? "Chế độ Đo diện tích (ha): chạm >= 3 điểm." : "Đã tắt đo đạc.");
-      showToast(msg, "ok");
-    });
-    document.getElementById("mobGisBtnSheet")?.addEventListener("click", () => {
-      leftDrawer.classList.remove("mob-sheet-open");
-      rightDrawer.classList.toggle("mob-sheet-open");
-      syncMobGisSheetBtn();
-    });
-
-    // Export Dropdown
-    const exportBtn = document.getElementById("gisExportBtn");
-    const exportMenu = document.getElementById("gisExportMenu");
-    exportBtn.onclick = (e) => {
-      e.stopPropagation();
-      exportMenu.classList.toggle("hidden");
-    };
-    if (window.__gisDocClickHandler) {
-      document.removeEventListener("click", window.__gisDocClickHandler);
-    }
-    window.__gisDocClickHandler = () => {
-      const m = document.getElementById("gisExportMenu");
-      if (m) m.classList.add("hidden");
-    };
-    document.addEventListener("click", window.__gisDocClickHandler);
-
-    exportMenu.querySelectorAll("[data-fmt]").forEach(btn => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        exportMenu.classList.add("hidden");
-        const format = btn.dataset.fmt;
-        const mode = selMode.value;
-        const filename = `NhaTrang_GIS_${mode}_${new Date().toISOString().slice(0, 10)}.${format}`;
-        const filteredDests = activeCatFilter
-          ? layersData.destinations.filter(d => d.MaLoaiDDDV === activeCatFilter)
-          : layersData.destinations;
-        const content = buildGisExportContent(format, {
-          wards: layersData.wards,
-          destinations: filteredDests,
-          partners: layersData.partners,
-          pins: currentPins,
-          segItems,
-          showWards: document.getElementById("tocWards").checked,
-          showDests: document.getElementById("tocDests").checked,
-          showPartners: Boolean(document.getElementById("tocPartners")?.checked),
-          showRoutes: document.getElementById("tocRoutes").checked,
-          mode,
-          title: document.getElementById("mapSummaryTitle").textContent
-        });
-        const mime = format === "geojson" ? "application/geo+json;charset=utf-8" : "application/xml;charset=utf-8";
-        try {
-          const res = await api("POST", "/api/gis/save-export", { format, filename, content });
-          if (res && res.saved) {
-            showToast(`Đã lưu tệp GIS: ${res.path || filename}`, "ok");
-            return;
-          }
-        } catch {
-          // Fallback to Blob download when native save is unavailable or returns saved: false
-        }
-        triggerBlobDownload(filename, content, mime);
-        showToast(`Đã tải xuống tệp ${filename}`, "ok");
-      };
-    });
-
-    // Bottom Status Bar live cursor tracking
-    const updateStatusCoords = (lat, lng) => {
-      document.getElementById("sbWgs").textContent = `${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E`;
-      document.getElementById("sbDms").textContent = `${toDms(lat, true)}, ${toDms(lng, false)}`;
-      const utm = toUtm49N(lat, lng);
-      document.getElementById("sbUtm").textContent = `${utm.easting}E, ${utm.northing}N`;
-      const ward = findWardAt(lat, lng, layersData.wards);
-      document.getElementById("sbWard").textContent = ward ? `${ward.TenXP} (${ward.MaXP})` : "Ngoài ranh giới";
-      document.getElementById("sbZoom").textContent = String(map.getZoom());
-    };
-    map.on("mousemove", (ev) => updateStatusCoords(ev.latlng.lat, ev.latlng.lng));
-    map.on("zoomend", () => { document.getElementById("sbZoom").textContent = String(map.getZoom()); });
-    updateStatusCoords(NT_CENTER[0], NT_CENTER[1]);
-
-    // ------------------------------------------------------------------------
-    // Choropleth Ward Polygons Layer
-    // ------------------------------------------------------------------------
-    const wardColor = (cnt) => {
-      if (cnt >= 5) return "#0284C7";
-      if (cnt >= 3) return "#38BDF8";
-      if (cnt >= 1) return "#BAE6FD";
-      return "#E2E8F0";
-    };
-
-    const renderWardsLayer = () => {
-      wardGroup.clearLayers();
-      selectedWardPoly = null;
-      if (!document.getElementById("tocWards").checked) return;
-
-      layersData.wards.forEach(w => {
-        if (!w.ring || w.ring.length < 3) return;
-        const fillCol = wardColor(w.destCount || 0);
-        const poly = L.polygon(w.ring, {
-          color: "#0B2545",
-          weight: 1.5,
-          opacity: 0.75,
-          fillColor: fillCol,
-          fillOpacity: wardOpacity
-        }).addTo(wardGroup);
-
-        poly.bindTooltip(`<b>${esc(w.TenXP)}</b> (${esc(w.MaXP)})<br/>${w.destCount || 0} điểm đến`, { sticky: true });
-        poly.on("click", async (ev) => {
-          if (activeTool !== "identify") return;
-          L.DomEvent.stopPropagation(ev);
-          if (selectedWardPoly) {
-            try { selectedWardPoly.setStyle({ weight: 1.5, color: "#0B2545" }); } catch {}
-          }
-          selectedWardPoly = poly;
-          poly.setStyle({ weight: 3, color: "#F59E0B" });
-          await showWardSpatialReport(w.MaXP);
-        });
-      });
-    };
-
-    const showWardSpatialReport = async (maXP) => {
-      rightDrawer.classList.remove("collapsed");
-      openMobRightSheet();
-      switchInspectorTab("ana");
-      const emptyEl = document.getElementById("gisSpatialEmpty");
-      const repEl = document.getElementById("gisSpatialReport");
-      emptyEl.classList.add("hidden");
-      repEl.classList.remove("hidden");
-      repEl.innerHTML = `<div style="padding:14px;color:var(--text-subtle)">Đang phân tích đa giác ${esc(maXP)}...</div>`;
-
-      try {
-        const rep = await queryWardReport(maXP, layersData);
-        const repMaXP = rep.maXP || rep.MaXP || maXP;
-        const repTenXP = rep.tenXP || rep.TenXP || repMaXP;
-        const repArea = rep.areaKm2 ?? 0;
-        const repPeri = rep.perimeterKm ?? 0;
-        const repDens = rep.density ?? rep.densityPerKm2 ?? 0;
-        const catEntries = Object.entries(rep.countsByCat || rep.categories || {});
-        const maxCat = Math.max(1, ...catEntries.map(([, v]) => v));
-        const dests = rep.destinations || rep.items || [];
-        const parts = rep.partners || rep.services || [];
-
-        repEl.innerHTML = `
-          <div class="spatial-report-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-              <strong style="font-size:14px;color:var(--navy-900)">${esc(repTenXP)} (${esc(repMaXP)})</strong>
-              <span class="badge badge-blue">Polygon</span>
+      `<div class="gis-workbench ol-webgis-shell">
+        <!-- Top Data & Mode Bar -->
+        <div class="gis-toolbar">
+          <div class="gis-toolbar-group">
+            <button type="button" class="btn btn-outline btn-sm" id="gisToggleLeft" title="Ẩn/Hiện bảng Tìm kiếm">${ico("search", 14)} Tìm kiếm</button>
+            <button type="button" class="btn btn-outline btn-sm" id="gisToggleRight" title="Ẩn/Hiện Lớp dữ liệu & Lộ trình">${ico("layers", 14)} Lớp &amp; Lộ trình</button>
+            <select id="gisModeSelect" aria-label="Chế độ hiển thị GIS">${modeOpts.join("")}</select>
+            <select id="gisLtSelect" class="hidden" aria-label="Chọn lịch trình">${ltOpts.join("")}</select>
+            <select id="gisKhSelect" class="hidden" aria-label="Chọn khách hàng">${khOpts.join("")}</select>
+          </div>
+          <div class="gis-toolbar-group">
+            <select id="gisBasemap" title="Bản đồ nền OpenLayers">
+              <option value="offline" selected>Bản đồ nền Nha Trang (Tải tức thì)</option>
+              <option value="osm">OpenStreetMap (Trực tuyến)</option>
+              <option value="google">Google Đường phố</option>
+              <option value="googleSat">Google Vệ tinh Hybrid</option>
+              <option value="esri">Esri World Street</option>
+            </select>
+            <button type="button" class="btn btn-teal btn-sm" id="olBtnGps" title="Định vị GPS & Di chuyển thời gian thực">${ico("gps", 14)} Vị trí GPS</button>
+            <button type="button" class="btn btn-outline btn-sm" id="olBtnHeat" title="Bật/Tắt bản đồ mật độ nhiệt">${ico("sparkles", 14)} Nhiệt</button>
+            <div class="gis-dropdown">
+              <button type="button" class="btn btn-outline btn-sm" id="gisExportDropBtn">${ico("download", 14)} Xuất GIS</button>
+              <div class="gis-dropdown-menu hidden" id="gisExportDropMenu">
+                <button type="button" class="gis-dropdown-item" data-export="geojson"><span>GeoJSON (.geojson)</span><b>RFC 7946</b></button>
+                <button type="button" class="gis-dropdown-item" data-export="kml"><span>Google Earth (.kml)</span><b>OGC</b></button>
+                <button type="button" class="gis-dropdown-item" data-export="gpx"><span>GPS Track (.gpx)</span><b>GPS</b></button>
+              </div>
             </div>
-            <div class="spatial-kpi-grid">
-              <div class="spatial-kpi"><strong>${repArea} km²</strong><span>Diện tích</span></div>
-              <div class="spatial-kpi"><strong>${repPeri} km</strong><span>Chu vi</span></div>
-              <div class="spatial-kpi"><strong>${repDens}</strong><span>ĐĐDV/km²</span></div>
-            </div>
-            ${catEntries.length ? `
-              <div style="margin-top:8px">
-                <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:5px">Cơ cấu loại hình trong phường:</div>
-                ${catEntries.map(([cat, cnt]) => `
-                  <div class="bar-row" style="margin-bottom:6px">
-                    <div class="bar-row-head"><span>${esc(cat)}</span><span class="tabular">${cnt}</span></div>
-                    <div class="bar-track" style="height:6px"><div class="bar-fill" style="width:${Math.round(cnt / maxCat * 100)}%;background:#0284C7"></div></div>
-                  </div>`).join("")}
-              </div>` : ""}
-          </div>
-          <div style="font-size:12px;font-weight:800;color:var(--navy-900);margin:8px 0 4px">Điểm đến trong ${esc(repTenXP)} (${dests.length})</div>
-          <div class="table-wrap" style="max-height:220px">
-            <table class="data-table">
-              <thead><tr><th>Mã</th><th>Tên điểm đến</th><th>Giờ mở – đóng</th><th>Giá vé</th></tr></thead>
-              <tbody>
-                ${dests.length ? dests.map(d => {
-                  const pt = resolvePointCoords(d, "ShapeDDDV");
-                  const gio = `${(d.GioMo || d.gioMo || "").slice(0, 5)}–${(d.GioDong || d.gioDong || "").slice(0, 5)}`;
-                  const soGio = d.SoGioMoCua ?? calcSoGioMoCua(d.GioMo || d.gioMo, d.GioDong || d.gioDong);
-                  const loai = d.TenLoaiDDDV || d.tenLoaiDDDV || d.MaLoaiDDDV || "";
-                  const tl = d.ThoiLuongThamQuan ?? d.thoiLuongThamQuan ?? 60;
-                  const gv = Number(d.GiaVe ?? d.giaVe ?? 0);
-                  return `<tr data-zoom-lat="${pt.lat}" data-zoom-lng="${pt.lng}"><td><b>${esc(d.MaDDDV || d.id || "")}</b></td><td>${esc(d.TenDDDV || d.title || "")}${loai ? `<div style="font-size:10.5px;color:var(--text-subtle)">${esc(loai)} • ${esc(tl)}p</div>` : ""}</td><td class="tabular">${esc(gio !== "–" ? gio : "—")}${soGio ? `<div style="font-size:10.5px;color:var(--text-subtle)">${soGio} giờ</div>` : ""}</td><td class="tabular"><b>${esc(fmtGiaVe(gv))}</b></td></tr>`;
-                }).join("") : `<tr><td colspan="4" style="text-align:center;padding:12px;color:var(--text-subtle)">Không có điểm đến nào.</td></tr>`}
-              </tbody>
-            </table>
-          </div>
-          ${layersData.isAdmin && parts.length ? `
-            <div style="font-size:12px;font-weight:800;color:var(--navy-900);margin:8px 0 4px">Dịch vụ đi kèm (${parts.length})</div>
-            <div class="table-wrap" style="max-height:150px">
-              <table class="data-table">
-                <thead><tr><th>Mã</th><th>Dịch vụ đi kèm</th><th>Chi phí</th></tr></thead>
-                <tbody>${parts.map(p => {
-                  const pt = resolvePointCoords(p, "ShapeDVDK");
-                  const loai = p.TenLoaiDVDK || p.tenLoaiDVDK || "";
-                  const chiPhi = Number(p.ChiPhi ?? p.chiPhi ?? 0);
-                  return `<tr data-zoom-lat="${pt.lat}" data-zoom-lng="${pt.lng}"><td><b>${esc(p.MaDVDK || p.id || "")}</b></td><td>${esc(p.TenDVDK || p.title || "")}${loai ? `<div style="font-size:10.5px;color:var(--text-subtle)">${esc(loai)}</div>` : ""}</td><td class="tabular">${fmtMoney(chiPhi)}</td></tr>`;
-                }).join("")}</tbody>
-              </table>
-            </div>` : ""}`;
-
-        repEl.querySelectorAll("tr[data-zoom-lat]").forEach(tr => {
-          tr.onclick = () => map.setView([Number(tr.dataset.zoomLat), Number(tr.dataset.zoomLng)], 16);
-        });
-      } catch (e) {
-        repEl.innerHTML = `<div class="spatial-report-card" style="color:var(--crimson-600)">${esc(e.message)}</div>`;
-      }
-    };
-
-    // ------------------------------------------------------------------------
-    // Buffer & Measurement Spatial Tools
-    // ------------------------------------------------------------------------
-    const clearAnalysis = () => {
-      analysisGroup.clearLayers();
-      measurePoints = [];
-      floatReadout.classList.add("hidden");
-      floatReadout.innerHTML = "";
-    };
-
-    const runBufferAt = async (lat, lng) => {
-      clearAnalysis();
-      rightDrawer.classList.remove("collapsed");
-      openMobRightSheet();
-      switchInspectorTab("ana");
-
-      L.circle([lat, lng], {
-        radius: bufferRadiusKm * 1000,
-        color: "#0284C7",
-        weight: 2.2,
-        dashArray: "6,5",
-        fillColor: "#0EA5E9",
-        fillOpacity: 0.14
-      }).addTo(analysisGroup);
-
-      L.circleMarker([lat, lng], {
-        radius: 6,
-        color: "#fff",
-        weight: 2,
-        fillColor: "#E11D48",
-        fillOpacity: 1
-      }).addTo(analysisGroup);
-
-      floatReadout.classList.remove("hidden");
-      floatReadout.innerHTML = `<span>Vùng đệm <b>${bufferRadiusKm} km</b> quanh (${lat.toFixed(4)}, ${lng.toFixed(4)})</span>`;
-
-      const emptyEl = document.getElementById("gisSpatialEmpty");
-      const repEl = document.getElementById("gisSpatialReport");
-      emptyEl.classList.add("hidden");
-      repEl.classList.remove("hidden");
-      repEl.innerHTML = `<div style="padding:14px;color:var(--text-subtle)">Đang quét vùng đệm ${bufferRadiusKm} km...</div>`;
-
-      const res = await queryBufferScan(lat, lng, bufferRadiusKm, layersData);
-      const items = res.items || res.destinations || res.results || [];
-      items.forEach(it => {
-        L.circleMarker([it.lat ?? it.ViDo, it.lng ?? it.KinhDo], {
-          radius: 7,
-          color: "#F59E0B",
-          weight: 2.5,
-          fillColor: "#0D9488",
-          fillOpacity: 0.9
-        }).addTo(analysisGroup);
-      });
-
-      repEl.innerHTML = `
-        <div class="spatial-report-card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong style="color:var(--navy-900)">Kết quả Vùng đệm (${bufferRadiusKm} km)</strong>
-            <span class="badge badge-teal tabular">${items.length} điểm</span>
-          </div>
-          <div style="font-size:11.5px;color:var(--text-subtle);margin-top:4px">
-            Tâm quét: ${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E
           </div>
         </div>
-        <div class="table-wrap" style="max-height:330px">
-          <table class="data-table">
-            <thead><tr><th>Điểm</th><th>Đường chim bay</th><th>Đường bộ</th></tr></thead>
-            <tbody>
-              ${items.length ? items.map(it => {
-                const distLabel = it.distM < 1000 ? `${it.distM} m` : `${Number(it.distKm).toFixed(2)} km`;
-                const rMins = it.roadMinutes ?? it.roadMins;
-                const roadLabel = it.roadKm ? `${Number(it.roadKm).toFixed(2)} km${rMins != null ? ` • ~${rMins}p` : ""}` : "—";
-                const priceTag = it.kind === "DD"
-                  ? ` • ${fmtGiaVe(it.giaVe ?? it.GiaVe ?? 0)}`
-                  : (it.ChiPhi ? ` • ${fmtMoney(it.ChiPhi)}` : "");
-                return `<tr data-zoom-lat="${it.lat ?? it.ViDo}" data-zoom-lng="${it.lng ?? it.KinhDo}">
-                  <td><b>${esc(it.title || it.TenDDDV)}</b><div style="font-size:10.5px;color:var(--text-subtle)">${esc(it.category || it.TenLoaiDDDV || "")}${esc(priceTag)}</div></td>
-                  <td class="tabular">${esc(distLabel)}</td>
-                  <td class="tabular">${esc(roadLabel)}</td>
-                </tr>`;
-              }).join("") : `<tr><td colspan="3" style="text-align:center;padding:14px;color:var(--text-subtle)">Không có địa điểm nào trong bán kính ${bufferRadiusKm} km.</td></tr>`}
-            </tbody>
-          </table>
-        </div>`;
 
-      repEl.querySelectorAll("tr[data-zoom-lat]").forEach(tr => {
-        tr.onclick = () => map.setView([Number(tr.dataset.zoomLat), Number(tr.dataset.zoomLng)], 16);
-      });
-    };
-
-    window.__gisBufferScanHere = (lat, lng) => {
-      setActiveTool("buffer");
-      runBufferAt(lat, lng);
-    };
-
-    const redrawMeasure = () => {
-      analysisGroup.clearLayers();
-      if (!measurePoints.length) {
-        floatReadout.classList.add("hidden");
-        return;
-      }
-      measurePoints.forEach((p, idx) => {
-        L.circleMarker(p, {
-          radius: 5,
-          color: "#fff",
-          weight: 2,
-          fillColor: idx === 0 ? "#0D9488" : "#F59E0B",
-          fillOpacity: 1
-        }).addTo(analysisGroup);
-      });
-
-      if (activeTool === "measureDist") {
-        if (measurePoints.length >= 2) {
-          L.polyline(measurePoints, { color: "#0284C7", weight: 3.5, dashArray: "6,5" }).addTo(analysisGroup);
-        }
-        const km = polylineKm(measurePoints);
-        floatReadout.classList.remove("hidden");
-        floatReadout.innerHTML = `<span>Đo độ dài (${measurePoints.length} điểm): <b>${km.toFixed(3)} km</b> (${Math.round(km * 1000)} m)</span>`;
-      } else if (activeTool === "measureArea") {
-        if (measurePoints.length >= 3) {
-          L.polygon(measurePoints, { color: "#0D9488", weight: 2.5, fillColor: "#0D9488", fillOpacity: 0.2 }).addTo(analysisGroup);
-          const km2 = ringAreaKm2(measurePoints);
-          const ha = km2 * 100;
-          floatReadout.classList.remove("hidden");
-          floatReadout.innerHTML = `<span>Diện tích (${measurePoints.length} đỉnh): <b>${ha.toFixed(2)} ha</b> (${km2.toFixed(3)} km²)</span>`;
-        } else {
-          if (measurePoints.length === 2) {
-            L.polyline(measurePoints, { color: "#0D9488", weight: 2.5, dashArray: "5,5" }).addTo(analysisGroup);
-          }
-          floatReadout.classList.remove("hidden");
-          floatReadout.innerHTML = `<span>Chọn thêm ${3 - measurePoints.length} đỉnh để tính diện tích...</span>`;
-        }
-      }
-    };
-
-    const setActiveTool = (tool) => {
-      activeTool = tool;
-      document.querySelectorAll("#gisToolGrid .tool-btn").forEach(b => b.classList.toggle("active", b.dataset.tool === tool));
-      document.getElementById("gisBufferOpts").classList.toggle("hidden", tool !== "buffer");
-      clearAnalysis();
-    };
-
-    document.querySelectorAll("#gisToolGrid .tool-btn").forEach(btn => {
-      btn.onclick = () => setActiveTool(btn.dataset.tool);
-    });
-    document.querySelectorAll("#gisRadiusPills .cat-pill").forEach(btn => {
-      btn.onclick = () => {
-        bufferRadiusKm = Number(btn.dataset.km);
-        document.querySelectorAll("#gisRadiusPills .cat-pill").forEach(x => x.classList.toggle("active", x === btn));
-      };
-    });
-    document.getElementById("gisClearAnalysis").onclick = clearAnalysis;
-
-    map.on("click", (ev) => {
-      if (activeTool === "buffer") {
-        runBufferAt(ev.latlng.lat, ev.latlng.lng);
-      } else if (activeTool === "measureDist" || activeTool === "measureArea") {
-        measurePoints.push([ev.latlng.lat, ev.latlng.lng]);
-        redrawMeasure();
-      }
-    });
-
-    // ------------------------------------------------------------------------
-    // Segment Styling, Popups, Directions & Pin Rendering
-    // ------------------------------------------------------------------------
-    const getSegmentKind = (seg) => {
-      const m = String(seg.mode || "").toLowerCase();
-      if (m === "sea") return "sea";
-      if (m === "cable") return "cable";
-      if (m === "return" || seg.kind === "return" || seg.isReturn || (seg.dashed && m !== "sea" && m !== "cable")) return "return";
-      return "road";
-    };
-
-    const buildSegTooltip = (seg, kind, pts, idx) => {
-      const distKm = (seg.distKm !== undefined && seg.distKm !== null) ? Number(seg.distKm) : polylineKm(pts);
-      const speed = kind === "sea" ? 26 : (kind === "cable" ? 24 : 25);
-      const mins = (seg.mins !== undefined && seg.mins !== null) ? Number(seg.mins) : Math.max(1, Math.round(distKm / speed * 60));
-      const label = seg.label || (kind === "return" ? "Quay về nơi lưu trú" : `Chặng ${idx + 1}`);
-      const street = seg.streetSummary || "";
-      let transportLine = "";
-      if (kind === "sea") transportLine = `Tàu thủy / Cano${street ? " — " + street : " Vịnh Nha Trang"}`;
-      else if (kind === "cable") transportLine = `Cáp treo Vinpearl${street ? " — " + street : ""}`;
-      else if (street) transportLine = street;
-      return `<div><b>${esc(label)}</b>${transportLine ? `<br/>${esc(transportLine)}` : ""}<br/><span>${distKm.toFixed(2)} km • ~${mins} phút</span></div>`;
-    };
-
-    const createArrowMarker = (pts, color, tipHtml) => {
-      const mid = polylineMidpoint(pts);
-      if (!mid) return null;
-      const icon = L.divIcon({
-        className: "route-arrow-icon",
-        html: `<div class="route-arrow" style="background:${esc(color)};transform:rotate(${mid.angleDeg.toFixed(1)}deg)">&gt;</div>`,
-        iconSize: [18, 18],
-        iconAnchor: [9, 9]
-      });
-      return L.marker(mid.pos, { icon, interactive: true })
-        .bindTooltip(tipHtml, { direction: "top", opacity: 0.96 })
-        .addTo(routeGroup);
-    };
-
-    const updateObjBtnVisibility = (pin) => {
-      const btn = document.getElementById("mapOpenObjBtn");
-      if (!btn || !pin) {
-        if (btn) btn.classList.add("hidden");
-        return;
-      }
-      const can = ((pin.kind === "HOME" || pin.kind === "DRAFT_HOME") && !isGuest)
-        || (pin.kind === "DD" && (s.isAdmin || s.isNV || s.isKH))
-        || ((pin.kind === "DV" || pin.kind === "XP") && isAdmin);
-      btn.classList.toggle("hidden", !can);
-      if (pin.kind === "HOME" || pin.kind === "DRAFT_HOME") btn.textContent = "Mở chi tiết lịch trình";
-      else if (pin.kind === "DD" && s.isKH) btn.textContent = "Tra cứu điểm đến";
-      else btn.textContent = "Mở quản lý đối tượng";
-    };
-
-    const focusPin = (pin, idx) => {
-      if (!pin) return;
-      curPin = pin;
-      document.getElementById("mapDetail").textContent = pin.detail || "";
-      document.querySelectorAll("#mapListTb tr[data-idx]").forEach((tr, i) => tr.classList.toggle("selected", i === idx));
-      updateObjBtnVisibility(pin);
-      map.panTo([pin.lat, pin.lng]);
-      if (markers[idx]) markers[idx].openPopup();
-    };
-
-    const resolveDirectionPoints = (dir, dIdx) => {
-      if (Array.isArray(dir.points) && dir.points.length >= 2) return dir.points;
-      if (Array.isArray(dir.segIndices) && dir.segIndices.length) {
-        const merged = [];
-        dir.segIndices.forEach(si => { if (segItems[si]?.pts?.length) merged.push(...segItems[si].pts); });
-        if (merged.length >= 2) return merged;
-      }
-      const sIdx = dir.segIndex ?? dir.segmentIndex;
-      if (sIdx !== undefined && segItems[sIdx]?.pts?.length >= 2) return segItems[sIdx].pts;
-      if (segItems[dIdx]?.pts?.length >= 2) return segItems[dIdx].pts;
-      if (dir.from && dir.to) return [dir.from, dir.to];
-      return [];
-    };
-
-    const focusDirectionLeg = (dIdx) => {
-      const dir = activeDirections[dIdx];
-      if (!dir) return;
-      dirList.querySelectorAll(".dir-leg[data-didx]").forEach(el => {
-        const isAct = Number(el.dataset.didx) === dIdx;
-        el.classList.toggle("active", isAct);
-        if (isAct) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      });
-      highlightGroup.clearLayers();
-      const pts = resolveDirectionPoints(dir, dIdx);
-      if (pts.length >= 2) {
-        const col = dir.color || "#0B2545";
-        L.polyline(pts, { color: "#F59E0B", weight: 9, opacity: 0.48 }).addTo(highlightGroup);
-        L.polyline(pts, { color: col, weight: 4.5, opacity: 0.98 }).addTo(highlightGroup);
-        if (isMapAlive()) map.fitBounds(L.latLngBounds(pts), { animate: false, padding: [48, 48], maxZoom: 16 });
-      }
-    };
-
-    const renderDirectionsPanel = (directions) => {
-      activeDirections = Array.isArray(directions) ? directions : [];
-      if (!activeDirections.length) {
-        dirWrap.classList.add("hidden");
-        dirList.innerHTML = "";
-        osrmBtn.classList.add("hidden");
-        return;
-      }
-      dirWrap.classList.remove("hidden");
-      const hasRoadSegs = segItems.some(it => it && it.kind === "road");
-      osrmBtn.classList.toggle("hidden", !hasRoadSegs || navigator.onLine === false || activeKey === "offline");
-
-      dirList.innerHTML = activeDirections.map((dir, dIdx) => {
-        const dMode = String(dir.mode || "").toLowerCase();
-        const isRet = dMode === "return" || Boolean(dir.isReturn);
-        const badgeIcon = dMode === "sea" ? ico("ship", 13) : (dMode === "cable" ? ico("route", 13) : (isRet ? ico("refresh", 13) : ico("car", 13)));
-        const title = dir.label || dir.title || dir.legLabel || ((dir.fromTitle && dir.toTitle) ? `${dir.fromTitle} → ${dir.toTitle}` : `Chặng ${dIdx + 1}`);
-        const distKm = Number(dir.distKm ?? dir.km ?? dir.distanceKm ?? 0);
-        const mins = Number(dir.mins ?? dir.minutes ?? 0);
-        const summary = dir.streetSummary || dir.summary || "";
-        const color = dir.color || "#0B2545";
-        const steps = Array.isArray(dir.steps) ? dir.steps : [];
-        const stepsHtml = steps.length ? `<ul class="dir-steps">${steps.map(st => `<li>${esc(typeof st === "string" ? st : (st.text || st.instruction || ""))}</li>`).join("")}</ul>` : "";
-        const moreHtml = steps.length > 3 ? `<div class="dir-more-hint">Bấm để xem đủ ${steps.length} bước &amp; phóng to...</div>` : "";
-        return `
-          <div class="dir-leg" data-didx="${dIdx}" style="border-left-color:${esc(color)}">
-            <div class="dir-leg-head">
-              <span class="dir-leg-title">${badgeIcon}<span>${esc(title)}</span></span>
-              <span class="dir-leg-meta">${distKm.toFixed(2)} km${mins > 0 ? ` • ~${mins}p` : ""}</span>
+        <!-- 3-Panel OpenLayers WebGIS Workspace -->
+        <div class="gis-workspace ol-workspace">
+          <!-- LEFT PANEL: TÌM KIẾM (DauQuangLoc Style) -->
+          <aside class="gis-drawer-left ${isMobInit ? "collapsed" : ""}" id="gisDrawerLeft">
+            <div class="mob-drawer-head">
+              <strong>TÌM KIẾM KHÔNG GIAN</strong>
+              <button type="button" class="btn btn-outline btn-xs" id="mobCloseLeftDrawer">${ico("x", 13)} Đóng</button>
             </div>
-            ${summary ? `<div class="dir-leg-summary">${esc(summary)}</div>` : ""}
-            ${stepsHtml}
-            ${moreHtml}
-          </div>`;
-      }).join("");
+            <div class="ol-panel-header">
+              <span>${ico("search", 14)} TÌM KIẾM</span>
+              <button type="button" class="btn btn-outline btn-xs" id="olOpenAdvSearch">+ Nâng cao</button>
+            </div>
+            <div class="gis-section ol-search-box">
+              <div class="ol-search-row">
+                <label for="olSearchWhat">Tìm gì:</label>
+                <input id="olSearchWhat" type="text" placeholder="Tên địa điểm, mã, dịch vụ..." />
+              </div>
+              <div class="ol-search-row">
+                <label for="olSearchTarget">Đối tượng:</label>
+                <select id="olSearchTarget">
+                  <option value="DD">Điểm đến dịch vụ</option>
+                  ${isAdmin ? `<option value="DV">Đối tác DV đi kèm</option>` : ""}
+                  <option value="XP">Xã / Phường</option>
+                </select>
+              </div>
+              <div class="ol-search-row">
+                <label for="olSearchWhere">Ở đâu:</label>
+                <select id="olSearchWhere">
+                  <option value="">-- Toàn TP. Nha Trang (11 Xã/Phường) --</option>
+                  ${wardsList.map(w => `<option value="${esc(w.MaXP)}">${esc(w.TenXP)} (${esc(w.MaXP)})</option>`).join("")}
+                </select>
+              </div>
+              <div style="display:flex;gap:6px;margin-top:8px">
+                <button type="button" class="btn btn-blue btn-sm" id="olBtnSearchRun" style="flex:1">${ico("search", 13)} Tìm kiếm</button>
+                <button type="button" class="btn btn-outline btn-sm" id="olBtnSearchReset">Làm mới</button>
+              </div>
+              <div id="olSearchMeta" style="margin-top:7px;font-size:11.5px;color:var(--text-muted);font-weight:600">Đang hiển thị toàn bộ dữ liệu Nha Trang.</div>
+            </div>
+            <div class="ol-search-results-wrap" id="olSearchResults"></div>
+          </aside>
 
-      dirList.querySelectorAll(".dir-leg[data-didx]").forEach(el => {
-        el.onclick = () => focusDirectionLeg(Number(el.dataset.didx));
+          <!-- CENTER PANEL: OPENLAYERS MAP + ACTION BAR + 2-COL TOOL DOCK -->
+          <section class="ol-center-col">
+            <div class="gis-canvas-wrap ol-canvas-wrap">
+              <div id="olMapCanvas" class="map-box"></div>
+
+              <!-- OpenLayers Popup Overlay -->
+              <div id="olPopup" class="ol-popup hidden">
+                <button type="button" id="olPopupCloser" class="ol-popup-closer" title="Đóng popup">&times;</button>
+                <div id="olPopupContent"></div>
+              </div>
+
+              <!-- Quick Floating OpenLayers Map Controls (E / O / F) -->
+              <div class="ol-quick-controls" title="Điều khiển vùng nhìn OpenLayers">
+                <button type="button" id="olCtrlExtent" title="Zoom Toàn TP. Nha Trang (Extent)">E</button>
+                <button type="button" id="olCtrlFit" title="Khớp dữ liệu đang hiển thị (Overview)">O</button>
+                <button type="button" id="olCtrlFull" title="Toàn màn hình (Fullscreen)">F</button>
+              </div>
+
+              <div class="gis-float-readout hidden" id="gisFloatReadout">
+                <span id="gisReadoutText"></span>
+                <button type="button" class="btn btn-red btn-xs" id="gisClearAnalysisBtn">${ico("x", 12)} Xóa</button>
+              </div>
+            </div>
+
+            <!-- Action Bar (Xóa tất cả, PNG, Khổ giấy, DPI, PDF) -->
+            <div class="ol-action-bar">
+              <button type="button" class="btn btn-red btn-xs" id="olActClearAll">${ico("trash", 12)} Xóa tất cả</button>
+              <button type="button" class="btn btn-outline btn-xs" id="olActPng">${ico("download", 12)} Tải PNG</button>
+              <div class="ol-pdf-group">
+                <label>Khổ giấy:</label>
+                <select id="olPageSize">
+                  <option value="a4_l">A4 Ngang</option>
+                  <option value="a4_p">A4 Dọc</option>
+                  <option value="a3_l">A3 Ngang</option>
+                </select>
+                <label>DPI:</label>
+                <select id="olDpi">
+                  <option value="72">72 dpi</option>
+                  <option value="150" selected>150 dpi</option>
+                  <option value="300">300 dpi</option>
+                </select>
+                <button type="button" class="btn btn-primary btn-xs" id="olActPdf">${ico("printer", 12)} Xuất PDF</button>
+              </div>
+              <div class="ol-coord-live" id="olCoordLive">EPSG:4326 • 12.2405°N, 109.1925°E • Scale ~1:35,000</div>
+            </div>
+
+            <!-- Bottom 2-Column GIS Tool Dock (DauQuangLoc Style) -->
+            <div class="ol-tools-dock" id="olToolsDock">
+              <div class="mob-drawer-head" style="grid-column:1/-1">
+                <strong>CÔNG CỤ PHÂN TÍCH GIS</strong>
+                <button type="button" class="btn btn-outline btn-xs" id="mobCloseToolsDock">${ico("x", 13)} Đóng</button>
+              </div>
+              <!-- Left Column: TÌM ĐƯỜNG + ĐI TỚI XÃ/PHƯỜNG -->
+              <div class="ol-tool-col">
+                <div class="ol-tool-card">
+                  <div class="ol-tool-title">
+                    <span>${ico("route", 13)} TÌM ĐƯỜNG</span>
+                    <label class="ol-chk-inline"><input type="checkbox" id="olChkRoutePick" /> Chọn điểm trên bản đồ</label>
+                  </div>
+                  <div class="ol-route-grid">
+                    <div>
+                      <input id="olRouteStart" type="text" placeholder="Tọa độ điểm đi (Lat, Lng)" />
+                      <input id="olRouteEnd" type="text" placeholder="Tọa độ điểm đến (Lat, Lng)" style="margin-top:5px" />
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:5px">
+                      <button type="button" class="btn btn-blue btn-xs" id="olBtnFindRoute">Tìm đường</button>
+                      <button type="button" class="btn btn-outline btn-xs" id="olBtnClearRoute">Xóa đường</button>
+                    </div>
+                  </div>
+                  <div id="olRouteResult" class="ol-route-msg">Click bản đồ hoặc chọn nút "Chỉ đường" từ điểm bất kỳ.</div>
+                </div>
+
+                <div class="ol-tool-card">
+                  <div class="ol-tool-title"><span>${ico("polygon", 13)} ĐI TỚI XÃ / PHƯỜNG</span></div>
+                  <select id="olGoToWard" style="width:100%">
+                    <option value="">-- Chọn Xã / Phường TP. Nha Trang --</option>
+                    ${wardsList.map(w => `<option value="${esc(w.MaXP)}">${esc(w.TenXP)} (${esc(w.MaXP)} • ${Number(w.areaKm2 || 0).toFixed(1)} km²)</option>`).join("")}
+                  </select>
+                </div>
+              </div>
+
+              <!-- Right Column: ĐO LƯỜNG + LẤY THÔNG TIN / VÙNG ĐỆM -->
+              <div class="ol-tool-col">
+                <div class="ol-tool-card">
+                  <div class="ol-tool-title">
+                    <span>${ico("ruler", 13)} ĐO LƯỜNG</span>
+                    <button type="button" class="btn btn-outline btn-xs" id="olBtnClearMeasure">Xóa đo đạc</button>
+                  </div>
+                  <div class="ol-radio-row">
+                    <label><input type="radio" name="olMeasureMode" value="none" checked /> Không</label>
+                    <label><input type="radio" name="olMeasureMode" value="length" /> Đo Chiều dài (m/km)</label>
+                    <label><input type="radio" name="olMeasureMode" value="area" /> Đo Khu vực (ha/km²)</label>
+                  </div>
+                  <div id="olMeasureResult" class="ol-measure-msg">Chọn chế độ đo rồi click trực tiếp lên bản đồ (double-click để kết thúc).</div>
+                </div>
+
+                <div class="ol-tool-card">
+                  <div class="ol-tool-title"><span>${ico("compass", 13)} LẤY THÔNG TIN &amp; VÙNG ĐỆM</span></div>
+                  <div style="display:grid;grid-template-columns:1fr 90px;gap:6px">
+                    <select id="olIdentifyMode">
+                      <option value="feature">Identify đối tượng (Click bản đồ)</option>
+                      <option value="ward">Truy vấn Xã/Phường tại điểm click</option>
+                      <option value="buffer">Phân tích Vùng đệm quanh điểm click</option>
+                    </select>
+                    <input id="olBufferMeters" type="number" min="200" max="15000" step="100" value="1500" title="Bán kính vùng đệm (m)" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Mobile GIS 4-Button Bottom Bar -->
+            <div class="mob-gis-action-bar" id="mobGisActionBar">
+              <button type="button" class="mob-gis-act-btn" id="mobBtnGisSearch">${ico("search", 16)}<span>Tìm kiếm</span></button>
+              <button type="button" class="mob-gis-act-btn" id="mobBtnGisLayers">${ico("layers", 16)}<span>Lớp DL</span></button>
+              <button type="button" class="mob-gis-act-btn" id="mobBtnGisTools">${ico("sliders", 16)}<span>Công cụ</span></button>
+              <button type="button" class="mob-gis-act-btn primary" id="mobBtnGisDetails">${ico("route", 16)}<span>Lộ trình</span></button>
+            </div>
+          </section>
+
+          <!-- RIGHT PANEL: LỚP DỮ LIỆU + LỘ TRÌNH & THUỘC TÍNH -->
+          <aside class="gis-drawer-right ${isMobInit ? "collapsed" : ""}" id="gisDrawerRight">
+            <div class="mob-drawer-head">
+              <strong>LỚP DỮ LIỆU &amp; LỘ TRÌNH</strong>
+              <button type="button" class="btn btn-outline btn-xs" id="mobCloseRightDrawer">${ico("x", 13)} Đóng</button>
+            </div>
+            <div class="gis-inspector-head">
+              <div class="tab-bar" style="margin-bottom:0;border-bottom:none">
+                <button type="button" class="tab-btn active" id="olRightTabLayers">Lớp dữ liệu</button>
+                <button type="button" class="tab-btn" id="olRightTabStops">Điểm đến</button>
+                <button type="button" class="tab-btn" id="olRightTabDirs">Chỉ dẫn</button>
+              </div>
+            </div>
+            <div class="gis-inspector-body">
+              <!-- Layer Tree & Symbology (DauQuangLoc Right Panel) -->
+              <div id="olPaneLayers">
+                <div class="ol-layer-tree">
+                  <div class="ol-lt-root">
+                    <span class="ol-lt-badge">NT</span> <b>Bản đồ Du lịch TP. Nha Trang</b>
+                  </div>
+                  <label class="ol-lt-item">
+                    <input type="checkbox" id="chkLayerWards" checked />
+                    <span class="ol-swatch-poly" style="background:rgba(14,165,233,0.22);border-color:#0284C7"></span>
+                    <span>Ranh giới 11 Xã / Phường (${wardsList.length})</span>
+                  </label>
+                  <label class="ol-lt-item">
+                    <input type="checkbox" id="chkLayerRoutes" checked />
+                    <span class="ol-swatch-line" style="background:#0284C7"></span>
+                    <span>Tuyến lộ trình đường bộ / biển</span>
+                  </label>
+                  <label class="ol-lt-item">
+                    <input type="checkbox" id="chkLayerDest" checked />
+                    <span class="ol-swatch-dot" style="background:#F28C28"></span>
+                    <span>Điểm đến dịch vụ (${(layersData.destinations || []).length})</span>
+                  </label>
+                  ${isAdmin ? `
+                  <label class="ol-lt-item">
+                    <input type="checkbox" id="chkLayerPartners" />
+                    <span class="ol-swatch-sq" style="background:#0D9488"></span>
+                    <span>Đối tác dịch vụ đi kèm (${(layersData.partners || []).length})</span>
+                  </label>` : ""}
+                  <label class="ol-lt-item">
+                    <input type="checkbox" id="chkLayerLive" checked />
+                    <span class="ol-swatch-dot" style="background:#10B981"></span>
+                    <span>Vị trí GPS thời gian thực</span>
+                  </label>
+                </div>
+
+                <div class="ol-legend-box">
+                  <div class="ol-legend-title">Chú giải ký hiệu điểm đến (Category)</div>
+                  <div class="ol-legend-grid">
+                    ${Object.entries(CAT_COLORS).map(([code, col]) => {
+                      const t = ddTypes.find(x => x.MaLoaiDDDV === code)?.TenLoaiDDDV || code;
+                      return `<div class="ol-lg-row"><span class="ol-lg-dot" style="background:${col}"></span><span><b>${esc(code)}</b> — ${esc(t)}</span></div>`;
+                    }).join("")}
+                  </div>
+                </div>
+                <div class="map-detail-box" id="gisDetailBox" style="margin-top:8px">Click vào đối tượng trên bản đồ hoặc bảng kết quả để xem thuộc tính không gian (WGS84 / DMS / UTM 49N / WKT).</div>
+              </div>
+
+              <!-- Stops Table -->
+              <div id="olPaneStops" class="hidden">
+                <div id="gisStopCards" style="display:flex;flex-direction:column;gap:6px"></div>
+              </div>
+
+              <!-- Directions -->
+              <div id="olPaneDirs" class="hidden">
+                <div id="gisDirectionsWrap" class="hidden">
+                  <div class="map-dir-header" style="margin-bottom:6px">
+                    <span id="gisDirSummary">Lộ trình tuyến đường</span>
+                    <button type="button" class="btn btn-outline btn-xs" id="gisClearHighlight">Hiện tất cả</button>
+                  </div>
+                  <div class="map-directions-list" id="gisDirectionsList"></div>
+                </div>
+                <div id="gisDirsEmpty" class="map-detail-box">Chọn Chế độ <b>2. Lộ trình theo Mã LT</b> hoặc dùng công cụ <b>TÌM ĐƯỜNG</b> để xem chỉ dẫn rẽ từng chặng.</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>`
+    );
+
+    // Initialize OpenLayers Map
+    const ol = window.ol;
+    const baseLayer = createOlTileLayer("offline");
+
+    const wardSource = new ol.source.Vector();
+    const heatSource = new ol.source.Vector();
+    const routeSource = new ol.source.Vector();
+    const customRouteSource = new ol.source.Vector();
+    const poiSource = new ol.source.Vector();
+    const analysisSource = new ol.source.Vector();
+    const measureSource = new ol.source.Vector();
+    const liveSource = new ol.source.Vector();
+
+    const wardLayer = new ol.layer.Vector({
+      source: wardSource,
+      style: (feat) => {
+        const idx = feat.get("colorIdx") || 0;
+        const baseCol = WARD_COLORS[idx % WARD_COLORS.length];
+        const highlighted = feat.get("highlighted") === true;
+        return new ol.style.Style({
+          fill: new ol.style.Fill({ color: highlighted ? "rgba(245, 158, 11, 0.28)" : (baseCol + "26") }),
+          stroke: new ol.style.Stroke({ color: highlighted ? "#D97706" : baseCol, width: highlighted ? 3 : 1.7 }),
+          text: new ol.style.Text({
+            text: feat.get("name") || "",
+            font: "700 11px 'Segoe UI', Arial, sans-serif",
+            fill: new ol.style.Fill({ color: "#0F2942" }),
+            stroke: new ol.style.Stroke({ color: "#ffffff", width: 3 })
+          })
+        });
+      }
+    });
+
+    const heatLayer = new ol.layer.Heatmap ? new ol.layer.Heatmap({
+      source: heatSource,
+      blur: 24,
+      radius: 20,
+      opacity: 0.72,
+      visible: false
+    }) : new ol.layer.Vector({ source: heatSource, visible: false });
+
+    const routeLayer = new ol.layer.Vector({
+      source: routeSource,
+      style: (feat) => {
+        const col = feat.get("color") || "#0284C7";
+        const isHi = feat.get("highlighted") === true;
+        const dashed = feat.get("dashed") === true;
+        return [
+          ...(isHi ? [new ol.style.Style({ stroke: new ol.style.Stroke({ color: "rgba(245, 158, 11, 0.55)", width: 10 }) })] : []),
+          new ol.style.Style({
+            stroke: new ol.style.Stroke({
+              color: col,
+              width: isHi ? 5.5 : 3.8,
+              lineDash: dashed ? [8, 6] : undefined
+            })
+          })
+        ];
+      }
+    });
+
+    const customRouteLayer = new ol.layer.Vector({
+      source: customRouteSource,
+      style: (feat) => {
+        const kind = feat.get("kind");
+        if (kind === "endpoint") {
+          const isStart = feat.get("role") === "A";
+          return new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 9,
+              fill: new ol.style.Fill({ color: isStart ? "#10B981" : "#DC2626" }),
+              stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.5 })
+            }),
+            text: new ol.style.Text({
+              text: isStart ? "A" : "B",
+              font: "800 11px 'Segoe UI', sans-serif",
+              fill: new ol.style.Fill({ color: "#ffffff" })
+            })
+          });
+        }
+        return [
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: "rgba(37, 99, 235, 0.25)", width: 10 }) }),
+          new ol.style.Style({ stroke: new ol.style.Stroke({ color: "#2563EB", width: 4.5 }) })
+        ];
+      }
+    });
+
+    const poiLayer = new ol.layer.Vector({
+      source: poiSource,
+      style: (feat) => {
+        const kind = feat.get("kind");
+        const isHi = feat.get("highlighted") === true;
+        const col = isHi ? "#F59E0B" : (feat.get("color") || "#1F4E79");
+        const num = String(feat.get("num") || "");
+        if (kind === "DV") {
+          return new ol.style.Style({
+            image: new ol.style.RegularShape({
+              points: 4,
+              radius: isHi ? 12 : 9.5,
+              angle: Math.PI / 4,
+              fill: new ol.style.Fill({ color: col }),
+              stroke: new ol.style.Stroke({ color: "#ffffff", width: 2 })
+            }),
+            text: num ? new ol.style.Text({
+              text: num,
+              font: "700 10px 'Segoe UI', sans-serif",
+              fill: new ol.style.Fill({ color: "#ffffff" })
+            }) : undefined
+          });
+        }
+        return new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: isHi ? 13 : 10,
+            fill: new ol.style.Fill({ color: col }),
+            stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.2 })
+          }),
+          text: new ol.style.Text({
+            text: num || feat.get("cat") || "•",
+            font: "800 10.5px 'Segoe UI', sans-serif",
+            fill: new ol.style.Fill({ color: "#ffffff" })
+          })
+        });
+      }
+    });
+
+    const analysisLayer = new ol.layer.Vector({
+      source: analysisSource,
+      style: (feat) => new ol.style.Style({
+        fill: new ol.style.Fill({ color: "rgba(13, 148, 136, 0.14)" }),
+        stroke: new ol.style.Stroke({ color: "#0D9488", width: 2.4, lineDash: [6, 5] }),
+        image: new ol.style.Circle({
+          radius: 7,
+          fill: new ol.style.Fill({ color: "#0D9488" }),
+          stroke: new ol.style.Stroke({ color: "#ffffff", width: 2 })
+        })
+      })
+    });
+
+    const measureLayer = new ol.layer.Vector({
+      source: measureSource,
+      style: new ol.style.Style({
+        fill: new ol.style.Fill({ color: "rgba(245, 158, 11, 0.22)" }),
+        stroke: new ol.style.Stroke({ color: "#D97706", width: 3, lineDash: [8, 5] }),
+        image: new ol.style.Circle({
+          radius: 5.5,
+          fill: new ol.style.Fill({ color: "#F59E0B" }),
+          stroke: new ol.style.Stroke({ color: "#ffffff", width: 1.8 })
+        })
+      })
+    });
+
+    const liveLayer = new ol.layer.Vector({
+      source: liveSource,
+      style: (feat) => {
+        const isSelf = feat.get("isSelf") === true;
+        return [
+          new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: isSelf ? 16 : 13,
+              fill: new ol.style.Fill({ color: isSelf ? "rgba(16, 185, 129, 0.22)" : "rgba(59, 130, 246, 0.20)" })
+            })
+          }),
+          new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: isSelf ? 7.5 : 6.5,
+              fill: new ol.style.Fill({ color: isSelf ? "#10B981" : "#2563EB" }),
+              stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.2 })
+            }),
+            text: new ol.style.Text({
+              text: feat.get("label") || "",
+              offsetY: -16,
+              font: "700 10.5px 'Segoe UI', sans-serif",
+              fill: new ol.style.Fill({ color: "#0F2942" }),
+              backgroundFill: new ol.style.Fill({ color: "rgba(255,255,255,0.9)" }),
+              padding: [2, 5, 2, 5]
+            })
+          })
+        ];
+      }
+    });
+
+    const popupEl = document.getElementById("olPopup");
+    const popupContentEl = document.getElementById("olPopupContent");
+    const popupOverlay = new ol.Overlay({
+      element: popupEl,
+      autoPan: { animation: { duration: 180 } },
+      positioning: "bottom-center",
+      offset: [0, -14]
+    });
+
+    const olView = new ol.View({
+      center: ol.proj.fromLonLat(NT_LONLAT),
+      zoom: 12.6,
+      minZoom: 10,
+      maxZoom: 19
+    });
+
+    const map = new ol.Map({
+      target: "olMapCanvas",
+      layers: [baseLayer, wardLayer, heatLayer, analysisLayer, routeLayer, customRouteLayer, poiLayer, measureLayer, liveLayer],
+      overlays: [popupOverlay],
+      view: olView,
+      controls: ol.control.defaults.defaults({ zoom: true, attribution: true }).extend([
+        new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 80 })
+      ])
+    });
+    state.currentMap = map;
+
+    const showPopup = (coord3857, html) => {
+      popupContentEl.innerHTML = html;
+      popupEl.classList.remove("hidden");
+      popupOverlay.setPosition(coord3857);
+    };
+    const hidePopup = () => {
+      popupOverlay.setPosition(undefined);
+      popupEl.classList.add("hidden");
+    };
+    document.getElementById("olPopupCloser").onclick = hidePopup;
+
+    // Live mouse coordinates readout (EPSG:4326 + approximate scale)
+    const coordLiveEl = document.getElementById("olCoordLive");
+    const updateCoordBar = (lon, lat) => {
+      const res = olView.getResolution() || 10;
+      const scale = Math.round((res * 96) / 0.0254);
+      coordLiveEl.textContent = `WGS84: ${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E • Tỷ lệ ~1:${scale.toLocaleString("en-US")}`;
+    };
+    map.on("pointermove", (evt) => {
+      if (evt.dragging) return;
+      const [lon, lat] = ol.proj.toLonLat(evt.coordinate);
+      updateCoordBar(lon, lat);
+    });
+    olView.on("change:resolution", () => {
+      const [lon, lat] = ol.proj.toLonLat(olView.getCenter() || ol.proj.fromLonLat(NT_LONLAT));
+      updateCoordBar(lon, lat);
+    });
+
+    // Populate ward polygons & heatmap
+    let currentPins = [];
+    let currentSegments = [];
+    let activeSearchItems = [];
+    let highlightedWardCode = "";
+    let activePoiItems = [];
+    const measureTooltips = [];
+
+    const drawWards = (visible = true) => {
+      wardSource.clear();
+      wardLayer.setVisible(visible);
+      if (!visible) return;
+      (layersData.wards || []).forEach((w, idx) => {
+        if (!w.ring || w.ring.length < 3) return;
+        const coords = w.ring.map(([la, lo]) => ol.proj.fromLonLat([lo, la]));
+        if (coords.length && (coords[0][0] !== coords[coords.length - 1][0] || coords[0][1] !== coords[coords.length - 1][1])) {
+          coords.push(coords[0]);
+        }
+        const f = new ol.Feature({ geometry: new ol.geom.Polygon([coords]) });
+        f.setProperties({
+          featType: "WARD",
+          id: w.MaXP,
+          name: w.TenXP || w.MaXP,
+          areaKm2: w.areaKm2,
+          perimeterKm: w.perimeterKm,
+          colorIdx: idx,
+          highlighted: highlightedWardCode === w.MaXP
+        });
+        wardSource.addFeature(f);
       });
     };
+    drawWards(true);
 
-    const resolveApiTarget = () => {
-      const m = selMode.value;
-      if (m === "OVERVIEW") return "DD_ALL";
-      if (m === "PARTNERS") return isAdmin ? "DV_ALL" : "DD_ALL";
-      if (m === "WARDS") return isAdmin ? "XP_ALL" : "DD_ALL";
-      if (m === "ITINERARY") return selLt.value || "";
-      if (m === "CUSTOMER") return selKh.value || "";
+    // State sync for toolbar selectors
+    const modeSel = document.getElementById("gisModeSelect");
+    const ltSel = document.getElementById("gisLtSelect");
+    const khSel = document.getElementById("gisKhSelect");
+    modeSel.value = initMode;
+    if (initLtMode && ltSel.querySelector(`option[value="${CSS.escape(initLtMode)}"]`)) ltSel.value = initLtMode;
+    if (initKhMode && khSel.querySelector(`option[value="${CSS.escape(initKhMode)}"]`)) khSel.value = initKhMode;
+
+    const syncModePickers = () => {
+      ltSel.classList.toggle("hidden", modeSel.value !== "ITINERARY");
+      khSel.classList.toggle("hidden", modeSel.value !== "CUSTOMER");
+    };
+    syncModePickers();
+
+    const getApiMode = () => {
+      if (modeSel.value === "ITINERARY") return ltSel.value || (hasDraft ? "DRAFT_PREVIEW" : "DD_ALL");
+      if (modeSel.value === "CUSTOMER") return khSel.value || "DD_ALL";
+      if (modeSel.value === "PARTNERS") return "DV_ALL";
+      if (modeSel.value === "WARDS") return "XP_ALL";
       return "DD_ALL";
     };
 
-    // Sync Admin Partners overlay toggle
-    const syncPartnerOverlay = () => {
-      partnerGroup.clearLayers();
-      const cb = document.getElementById("tocPartners");
-      if (!cb || !cb.checked || !layersData.isAdmin) {
-        if (map.hasLayer(partnerGroup)) map.removeLayer(partnerGroup);
-        return;
-      }
-      layersData.partners.forEach(p => {
-        const mk = L.circleMarker([p.lat, p.lng], {
-          radius: 6,
-          color: "#fff",
-          weight: 1.5,
-          fillColor: "#0D9488",
-          fillOpacity: 0.9
-        }).bindPopup(`
-          <div style="min-width:170px">
-            <b>${esc(p.TenDVDK)}</b> (${esc(p.MaDVDK)})<br/>
-            <span style="font-size:11.5px;color:#475569">${esc(p.TenLoaiDVDK || p.MaLoaiDVDK)} • ${esc(p.TenXP || p.MaXP)}</span><br/>
-            <span style="font-size:11.5px;color:#0B2545">Chi phí: <b>${fmtMoney(p.ChiPhi || 0)}</b></span><br/>
-            <span style="font-size:10.5px;color:#64748B;font-family:monospace">${esc(p.ShapeDVDK || formatWktPoint(p.lng, p.lat))}</span><br/>
-            <button type="button" class="btn btn-blue btn-xs" style="margin-top:6px" onclick="window.__gisBufferScanHere(${p.lat},${p.lng})">Quét vùng đệm quanh đây</button>
-          </div>
-        `);
-        mk.addTo(partnerGroup);
-      });
-      if (!map.hasLayer(partnerGroup)) partnerGroup.addTo(map);
+    const setRightTab = (tab) => {
+      document.getElementById("olRightTabLayers").classList.toggle("active", tab === "layers");
+      document.getElementById("olRightTabStops").classList.toggle("active", tab === "stops");
+      document.getElementById("olRightTabDirs").classList.toggle("active", tab === "dirs");
+      document.getElementById("olPaneLayers").classList.toggle("hidden", tab !== "layers");
+      document.getElementById("olPaneStops").classList.toggle("hidden", tab !== "stops");
+      document.getElementById("olPaneDirs").classList.toggle("hidden", tab !== "dirs");
+    };
+    document.getElementById("olRightTabLayers").onclick = () => setRightTab("layers");
+    document.getElementById("olRightTabStops").onclick = () => setRightTab("stops");
+    document.getElementById("olRightTabDirs").onclick = () => setRightTab("dirs");
+
+    const openDrawerMobile = (which) => {
+      const ld = document.getElementById("gisDrawerLeft");
+      const rd = document.getElementById("gisDrawerRight");
+      const dock = document.getElementById("olToolsDock");
+      ld.classList.add("collapsed");
+      rd.classList.add("collapsed");
+      dock.classList.remove("mob-open");
+      if (which === "left") ld.classList.remove("collapsed");
+      if (which === "right") rd.classList.remove("collapsed");
+      if (which === "tools") dock.classList.add("mob-open");
     };
 
-    // Sync Heatmap overlay
-    const syncHeatOverlay = () => {
-      const on = document.getElementById("tocHeat").checked;
-      if (!on) {
-        if (map.hasLayer(heatLayer)) map.removeLayer(heatLayer);
-        return;
-      }
-      const pts = (currentPins.length ? currentPins : layersData.destinations).map(p => [p.lat, p.lng]);
-      heatLayer.setLatLngs(pts);
-      if (!map.hasLayer(heatLayer)) heatLayer.addTo(map);
+    document.getElementById("gisToggleLeft").onclick = () => {
+      document.getElementById("gisDrawerLeft").classList.toggle("collapsed");
+      setTimeout(() => map.updateSize(), 200);
+    };
+    document.getElementById("gisToggleRight").onclick = () => {
+      document.getElementById("gisDrawerRight").classList.toggle("collapsed");
+      setTimeout(() => map.updateSize(), 200);
+    };
+    document.getElementById("mobCloseLeftDrawer").onclick = () => document.getElementById("gisDrawerLeft").classList.add("collapsed");
+    document.getElementById("mobCloseRightDrawer").onclick = () => document.getElementById("gisDrawerRight").classList.add("collapsed");
+    document.getElementById("mobCloseToolsDock").onclick = () => document.getElementById("olToolsDock").classList.remove("mob-open");
+    document.getElementById("mobBtnGisSearch").onclick = () => openDrawerMobile("left");
+    document.getElementById("mobBtnGisLayers").onclick = () => { setRightTab("layers"); openDrawerMobile("right"); };
+    document.getElementById("mobBtnGisTools").onclick = () => openDrawerMobile("tools");
+    document.getElementById("mobBtnGisDetails").onclick = () => { setRightTab("stops"); openDrawerMobile("right"); };
+
+    // Basemap switching (clean instant swap)
+    document.getElementById("gisBasemap").onchange = (e) => {
+      const next = createOlTileLayer(e.target.value);
+      map.getLayers().setAt(0, next);
     };
 
-    // Apply Destination visibility & category filter
-    const syncDestinationOverlay = () => {
-      const showDests = document.getElementById("tocDests").checked;
-      if (!showDests) {
-        if (map.hasLayer(destGroup)) map.removeLayer(destGroup);
-      } else {
-        if (!map.hasLayer(destGroup)) destGroup.addTo(map);
-      }
-    };
-
-    const syncRouteOverlay = () => {
-      const showRoutes = document.getElementById("tocRoutes").checked;
-      if (!showRoutes) {
-        if (map.hasLayer(routeGroup)) map.removeLayer(routeGroup);
-      } else {
-        if (!map.hasLayer(routeGroup)) routeGroup.addTo(map);
-      }
-    };
-
-    let renderSeq = 0;
-    const renderMapData = async () => {
-      const seq = ++renderSeq;
-      syncContextPickers();
-      destGroup.clearLayers();
-      routeGroup.clearLayers();
-      highlightGroup.clearLayers();
-      markers = [];
-      currentPins = [];
-      segItems = [];
-      curPin = null;
-      updateObjBtnVisibility(null);
-
-      const apiTarget = resolveApiTarget();
-      if (!apiTarget) {
-        const msg = selMode.value === "ITINERARY"
-          ? "Chưa có lịch trình nào để hiển thị trên bản đồ."
-          : "Chưa chọn khách hàng để hiển thị trên bản đồ.";
-        document.getElementById("mapSummaryTitle").textContent = "Bản đồ GIS Nha Trang (0 điểm)";
-        document.getElementById("mapListTb").innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--text-subtle);padding:16px">${esc(msg)}</td></tr>`;
-        document.getElementById("mapDetail").textContent = msg;
-        renderDirectionsPanel([]);
-        map.setView(NT_CENTER, 13);
-        return;
-      }
-
-      const mData = (apiTarget === "DRAFT_PREVIEW" && state.draftItinerary)
-        ? await api("POST", "/api/itineraries/preview/map", {
-            itinerary: state.draftItinerary.header,
-            stops: state.draftItinerary.stops.map(s => deriveStopV9(s))
-          })
-        : await api("GET", `/api/map/${encodeURIComponent(apiTarget)}`);
-      if (seq !== renderSeq) return;
-
-      // Normalize pin coords & fallback labels so removed fields never render as undefined
-      const destById = new Map(layersData.destinations.map(d => [d.MaDDDV, d]));
-      const partById = new Map(layersData.partners.map(p => [p.MaDVDK, p]));
-      let pins = (mData.pins || []).map(p => {
-        const dd = p.kind === "DD" ? destById.get(p.id) : null;
-        const dv = p.kind === "DV" ? partById.get(p.id) : null;
-        const lat = Number(p.lat ?? dd?.lat ?? dv?.lat ?? NT_CENTER[0]);
-        const lng = Number(p.lng ?? dd?.lng ?? dv?.lng ?? NT_CENTER[1]);
-        const giaVe = p.giaVe ?? p.GiaVe ?? dd?.GiaVe;
-        let sub = p.sub || "";
-        if (!sub) {
-          if (dd) sub = `${dd.TenLoaiDDDV || dd.MaLoaiDDDV} • ${dd.TenXP || dd.MaXP} • ${fmtGiaVe(dd.GiaVe)}`;
-          else if (dv) sub = `${dv.TenLoaiDVDK || dv.MaLoaiDVDK} • ${fmtMoney(dv.ChiPhi || 0)}`;
-        } else if (dd && !sub.includes("Miễn phí") && !sub.includes(" đ")) {
-          sub = `${sub} • ${fmtGiaVe(dd.GiaVe)}`;
+    // Layer tree toggles
+    document.getElementById("chkLayerWards").onchange = (e) => drawWards(e.target.checked);
+    document.getElementById("chkLayerRoutes").onchange = (e) => routeLayer.setVisible(e.target.checked);
+    document.getElementById("chkLayerDest").onchange = (e) => { poiLayer.setVisible(e.target.checked); };
+    const partnerChk = document.getElementById("chkLayerPartners");
+    if (partnerChk) {
+      partnerChk.onchange = (e) => {
+        if (e.target.checked) {
+          modeSel.value = "PARTNERS";
+          syncModePickers();
+          loadCurrentMode(true);
+        } else if (modeSel.value === "PARTNERS") {
+          modeSel.value = "OVERVIEW";
+          syncModePickers();
+          loadCurrentMode(true);
         }
-        let detail = p.detail || "";
-        if (!detail && dd) {
-          detail = `${dd.TenDDDV} (${dd.MaDDDV})\nLoại: ${dd.TenLoaiDDDV || dd.MaLoaiDDDV} (${dd.ThoiLuongThamQuan || 60} phút)\nXã/Phường: ${dd.TenXP || dd.MaXP}\nGiờ mở cửa: ${dd.GioMo} – ${dd.GioDong} (${dd.SoGioMoCua} giờ)\nGiá vé: ${fmtGiaVe(dd.GiaVe)}\nTọa độ: ${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E\nHình học: ${dd.ShapeDDDV}`;
-        } else if (!detail && dv) {
-          detail = `${dv.TenDVDK} (${dv.MaDVDK})\nLoại DV: ${dv.TenLoaiDVDK || dv.MaLoaiDVDK}\nChi phí: ${fmtMoney(dv.ChiPhi || 0)}\nXã/Phường: ${dv.TenXP || dv.MaXP}\nTọa độ: ${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E\nHình học: ${dv.ShapeDVDK}`;
-        }
-        if (p.SoLuongVeDDDV || p.MaDVDK) {
-          const slv = p.SoLuongVeDDDV || 1;
-          const ttv = p.ThanhTienVe ?? (slv * Number(giaVe || 0));
-          const dvLine = p.MaDVDK ? `\nDV đi kèm: ${p.TenDVDK || p.MaDVDK} ×${p.SoLuongDVDK || 1} (${fmtMoney(p.ThanhTienDVDK || 0)})` : "";
-          detail += `\nVé đặt: ×${slv} (${fmtMoney(ttv)})${dvLine}`;
-        }
-        return { ...p, lat, lng, giaVe, dd, dv, sub, detail, color: p.color || "#0B2545" };
-      });
-      if (activeCatFilter) {
-        pins = pins.filter(p => {
-          if (p.kind !== "DD") return true;
-          const dd = destById.get(p.id);
-          return dd ? dd.MaLoaiDDDV === activeCatFilter : true;
+      };
+    }
+    document.getElementById("chkLayerLive").onchange = (e) => liveLayer.setVisible(e.target.checked);
+
+    let heatOn = false;
+    document.getElementById("olBtnHeat").onclick = () => {
+      heatOn = !heatOn;
+      heatSource.clear();
+      if (heatOn) {
+        (layersData.destinations || []).forEach(d => {
+          const f = new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat([d.KinhDo, d.ViDo])) });
+          f.set("weight", d.GiaVe > 100000 ? 1.0 : 0.65);
+          heatSource.addFeature(f);
         });
       }
-      currentPins = pins;
+      heatLayer.setVisible(heatOn);
+      document.getElementById("olBtnHeat").classList.toggle("btn-amber", heatOn);
+    };
 
-      document.getElementById("mapSummaryTitle").textContent = `${mData.title} (${pins.length} điểm)`;
-
-      (mData.segments || []).forEach((seg, sIdx) => {
-        const pts = (Array.isArray(seg.points) && seg.points.length >= 2)
-          ? seg.points
-          : ((seg.from && seg.to) ? [seg.from, seg.to] : []);
-        if (pts.length < 2) {
-          segItems.push(null);
-          return;
-        }
-        const kind = getSegmentKind(seg);
-        const isWater = kind === "sea" || kind === "cable";
-        const isReturn = kind === "return";
-        const baseColor = seg.color || (kind === "cable" ? "#8E44AD" : (kind === "sea" ? "#0D9488" : (isReturn ? "#64748B" : "#0B2545")));
-        const styleOpts = isWater
-          ? { color: baseColor, weight: 3.5, opacity: 0.9, dashArray: "7,6" }
-          : (isReturn
-              ? { color: baseColor, weight: 2.5, opacity: 0.6, dashArray: "4,6" }
-              : { color: baseColor, weight: 4.5, opacity: 0.92 });
-
-        const tipHtml = buildSegTooltip(seg, kind, pts, sIdx);
-        const poly = L.polyline(pts, styleOpts)
-          .bindTooltip(tipHtml, { sticky: true, direction: "top", opacity: 0.96 })
-          .addTo(routeGroup);
-
-        let arrowMk = null;
-        if (kind === "road") {
-          const distKmVal = (seg.distKm !== undefined && seg.distKm !== null) ? Number(seg.distKm) : polylineKm(pts);
-          if (distKmVal >= 0.05) arrowMk = createArrowMarker(pts, baseColor, tipHtml);
-        }
-
-        poly.on("click", () => {
-          if (!activeDirections.length) return;
-          const dMatch = activeDirections.findIndex((d, i) =>
-            (Array.isArray(d.segIndices) && d.segIndices.includes(sIdx)) ||
-            ((d.segIndex ?? d.segmentIndex ?? i) === sIdx)
-          );
-          if (dMatch >= 0) focusDirectionLeg(dMatch);
-        });
-        segItems.push({ poly, pts, seg, kind, color: baseColor, arrowMk, idx: sIdx });
-      });
-
-      renderDirectionsPanel(mData.directions || []);
-
-      const tb = document.getElementById("mapListTb");
-      if (pins.length === 0) {
-        const emptyMsg = apiTarget.startsWith("KH:")
-          ? "Chưa có điểm đến dịch vụ nào trong lịch trình đang hoạt động của khách hàng này."
-          : "Không có điểm đến nào khớp bộ lọc hiện tại.";
-        tb.innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--text-subtle);padding:16px">${esc(emptyMsg)}</td></tr>`;
-        document.getElementById("mapDetail").textContent = emptyMsg;
-        map.setView(mData.center || NT_CENTER, 13);
-        syncHeatOverlay();
-        return;
-      }
-
-      tb.innerHTML = pins.map((p, i) => `
-        <tr data-idx="${i}">
-          <td><b>${esc(p.num)}</b></td>
-          <td>${esc(p.title)}</td>
-          <td style="font-size:11.5px;color:var(--text-subtle)">${esc(p.sub)}</td>
-        </tr>`).join("");
-
-      const bounds = [];
-      pins.forEach((p, idx) => {
-        bounds.push([p.lat, p.lng]);
-        const icon = L.divIcon({
-          className: "",
-          html: `<div class="num-pin" style="background:${p.color}">${esc(p.num)}</div>`,
-          iconSize: [26, 26],
-          iconAnchor: [13, 13]
-        });
-        const dd = p.dd;
-        const dv = p.dv;
-        const extraLines = dd
-          ? `<div style="font-size:11.5px;color:#334155;margin-top:3px">
-               <div>${esc(dd.TenLoaiDDDV || dd.MaLoaiDDDV)} (${esc(dd.ThoiLuongThamQuan || 60)}p) • ${esc(dd.TenXP || dd.MaXP)}</div>
-               <div>Mở cửa: <b>${esc(dd.GioMo)}–${esc(dd.GioDong)}</b> (${dd.SoGioMoCua} giờ)</div>
-               <div>Giá vé: <b style="color:#0D9488">${esc(fmtGiaVe(dd.GiaVe))}</b></div>
-               <div style="font-size:10.5px;color:#64748B;font-family:monospace">${p.lat.toFixed(4)}°N, ${p.lng.toFixed(4)}°E • ${esc(dd.ShapeDDDV)}</div>
-             </div>`
-          : (dv
-            ? `<div style="font-size:11.5px;color:#334155;margin-top:3px">
-                 <div>${esc(dv.TenLoaiDVDK || dv.MaLoaiDVDK)} • ${esc(dv.TenXP || dv.MaXP)}</div>
-                 <div>Chi phí: <b style="color:#0284C7">${esc(fmtMoney(dv.ChiPhi || 0))}</b></div>
-                 <div style="font-size:10.5px;color:#64748B;font-family:monospace">${esc(dv.ShapeDVDK)}</div>
-               </div>`
-            : `<span style="font-size:11.5px;color:#475569">${esc(p.sub)}</span>`);
-        const popupHtml = `
-          <div style="min-width:195px">
-            <b>${esc(p.title)}</b>
-            ${extraLines}
-            <button type="button" class="btn btn-blue btn-xs" style="margin-top:6px" onclick="window.__gisBufferScanHere(${p.lat},${p.lng})">
-              Quét vùng đệm quanh đây
-            </button>
+    // Inspector & Feature Details
+    const inspectFeature = (obj, lat, lng, shapeKey = "ShapeDDDV") => {
+      const dmsLat = toDms(lat, true), dmsLng = toDms(lng, false);
+      const utm = toUtm49N(lat, lng);
+      const wkt = obj?.[shapeKey] || formatWktPoint(lng, lat);
+      const ward = findWardAt(lat, lng, layersData.wards);
+      const id = obj?.id || obj?.MaDDDV || obj?.MaDVDK || obj?.MaXP || "";
+      const title = obj?.title || obj?.TenDDDV || obj?.TenDVDK || obj?.TenXP || "Điểm bản đồ";
+      const box = document.getElementById("gisDetailBox");
+      if (box) {
+        box.innerHTML = `
+          <div style="font-weight:800;color:var(--navy-900);margin-bottom:4px">${esc(title)} ${id ? `(${esc(id)})` : ""}</div>
+          <div style="font-size:11.5px;line-height:1.55">
+            ${obj?.detail ? esc(obj.detail).replace(/\n/g, "<br/>") + "<br/>" : ""}
+            <b>WGS84:</b> ${lat.toFixed(6)}, ${lng.toFixed(6)}<br/>
+            <b>DMS:</b> ${dmsLat}, ${dmsLng}<br/>
+            <b>UTM (${utm.zone}):</b> E ${utm.easting}m • N ${utm.northing}m<br/>
+            <b>Xã/Phường:</b> ${esc(ward ? ward.TenXP : (obj?.TenXP || "Vịnh Nha Trang"))}<br/>
+            <b>WKT:</b> <code>${esc(wkt)}</code>
           </div>`;
-        const mk = L.marker([p.lat, p.lng], { icon })
-          .bindPopup(popupHtml)
-          .addTo(destGroup);
-        mk.on("click", () => focusPin(p, idx));
-        markers.push(mk);
-      });
-
-      tb.querySelectorAll("tr[data-idx]").forEach(tr => tr.onclick = () => {
-        const i = Number(tr.dataset.idx);
-        focusPin(pins[i], i);
-      });
-
-      if (!isMapAlive()) return;
-      if (bounds.length) map.fitBounds(bounds, { animate: false, padding: [36, 36], maxZoom: 15 });
-      if (focusDestId && pins.length) {
-        const fIdx = pins.findIndex(p => p.id === focusDestId);
-        focusDestId = "";
-        if (fIdx >= 0) {
-          focusPin(pins[fIdx], fIdx);
-          if (isMapAlive()) map.setView([pins[fIdx].lat, pins[fIdx].lng], 16, { animate: false });
-        } else {
-          focusPin(pins[0], 0);
-        }
-      } else if (pins.length) {
-        focusPin(pins[0], 0);
       }
-      syncDestinationOverlay();
-      syncRouteOverlay();
-      syncPartnerOverlay();
-      syncHeatOverlay();
-      setTimeout(() => { if (isMapAlive()) map.invalidateSize(); }, 60);
+      return { dmsLat, dmsLng, utm, ward, wkt };
     };
 
-    // Wire TOC Controls
-    document.getElementById("tocWards").onchange = renderWardsLayer;
-    document.getElementById("tocWardOpacity").oninput = (e) => {
-      wardOpacity = Number(e.target.value) / 100;
-      document.getElementById("tocWardOpVal").textContent = e.target.value + "%";
-      renderWardsLayer();
+    const zoomToCoords = (lat, lng, zoom = 15.2) => {
+      olView.animate({ center: ol.proj.fromLonLat([lng, lat]), zoom, duration: 350 });
     };
-    document.getElementById("tocDests").onchange = syncDestinationOverlay;
-    document.getElementById("tocRoutes").onchange = syncRouteOverlay;
-    document.getElementById("tocHeat").onchange = syncHeatOverlay;
-    const tocPartnersCb = document.getElementById("tocPartners");
-    if (tocPartnersCb) tocPartnersCb.onchange = syncPartnerOverlay;
 
-    document.querySelectorAll("#tocCatPills .cat-pill").forEach(btn => {
-      btn.onclick = () => {
-        activeCatFilter = btn.dataset.cat;
-        document.querySelectorAll("#tocCatPills .cat-pill").forEach(x => x.classList.toggle("active", x === btn));
-        renderMapData();
+    const showPoiPopup = (pin) => {
+      const info = inspectFeature(pin, pin.lat, pin.lng, pin.kind === "DV" ? "ShapeDVDK" : "ShapeDDDV");
+      const canEdit = (s.isAdmin || s.isNV) && pin.kind === "DD" && pin.id && String(pin.id).startsWith("DD");
+      const html = `
+        <div class="ol-pop-title">${esc(pin.title)} <span class="badge badge-blue">${esc(pin.id || pin.kind)}</span></div>
+        <div class="ol-pop-sub">${esc(pin.sub || info.ward?.TenXP || "")}</div>
+        <div class="ol-pop-meta">${esc(pin.detail || `Tọa độ: ${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}`).replace(/\n/g, "<br/>")}</div>
+        <div class="ol-pop-acts">
+          <button type="button" class="btn btn-blue btn-xs" id="olPopRouteHere">Chỉ đường tới đây</button>
+          <button type="button" class="btn btn-teal btn-xs" id="olPopBufferHere">Vùng đệm 1.5km</button>
+          ${canEdit ? `<button type="button" class="btn btn-amber btn-xs" id="olPopEditCoord">Sửa tọa độ</button>` : ""}
+        </div>`;
+      showPopup(ol.proj.fromLonLat([pin.lng, pin.lat]), html);
+      setTimeout(() => {
+        const bRoute = document.getElementById("olPopRouteHere");
+        if (bRoute) bRoute.onclick = () => {
+          document.getElementById("olRouteStart").value = `${NT_CENTER[0]}, ${NT_CENTER[1]}`;
+          document.getElementById("olRouteEnd").value = `${pin.lat.toFixed(6)}, ${pin.lng.toFixed(6)}`;
+          runCustomRoute();
+        };
+        const bBuf = document.getElementById("olPopBufferHere");
+        if (bBuf) bBuf.onclick = () => runSpatialBufferAt(pin.lat, pin.lng, Number(document.getElementById("olBufferMeters").value || 1500));
+        const bEd = document.getElementById("olPopEditCoord");
+        if (bEd) bEd.onclick = () => {
+          const ddObj = (layersData.destinations || []).find(d => d.MaDDDV === pin.id);
+          if (!ddObj) return;
+          openMapPickerModal({
+            lat: pin.lat,
+            lng: pin.lng,
+            title: `Cập nhật tọa độ [${ddObj.TenDDDV}]`,
+            onPick: async ({ lat: nLa, lng: nLn }) => {
+              await api("POST", "/api/destinations/save", { ...ddObj, isNew: false, ViDo: nLa, KinhDo: nLn, ShapeDDDV: formatWktPoint(nLn, nLa) });
+              invalidateGisCache();
+              await refreshLookups(true);
+              await loadGisLayers(true);
+              await loadCurrentMode(true);
+              showToast(`Đã cập nhật tọa độ [${ddObj.TenDDDV}].`, "ok");
+            }
+          });
+        };
+      }, 20);
+    };
+
+    // Fit Extent helper
+    const fitToCurrentFeatures = () => {
+      const ext = ol.extent.createEmpty();
+      let has = false;
+      [poiSource, routeSource, customRouteSource].forEach(src => {
+        src.getFeatures().forEach(f => {
+          ol.extent.extend(ext, f.getGeometry().getExtent());
+          has = true;
+        });
+      });
+      if (has && !ol.extent.isEmpty(ext)) {
+        olView.fit(ext, { padding: [45, 45, 45, 45], maxZoom: 15, duration: 350 });
+      } else {
+        olView.animate({ center: ol.proj.fromLonLat(NT_LONLAT), zoom: 12.6, duration: 350 });
+      }
+    };
+
+    document.getElementById("olCtrlExtent").onclick = () => {
+      olView.animate({ center: ol.proj.fromLonLat(NT_LONLAT), zoom: 12.3, duration: 350 });
+    };
+    document.getElementById("olCtrlFit").onclick = fitToCurrentFeatures;
+    document.getElementById("olCtrlFull").onclick = () => {
+      const el = document.querySelector(".ol-webgis-shell");
+      if (!document.fullscreenElement) el?.requestFullscreen?.().catch(() => {});
+      else document.exitFullscreen?.().catch(() => {});
+      setTimeout(() => map.updateSize(), 250);
+    };
+
+    // Highlight leg helper
+    let activeHighlightSeg = -1;
+    const renderSegments = (segs) => {
+      routeSource.clear();
+      (segs || []).forEach((seg, idx) => {
+        const coords = (seg.pts || []).map(p => ol.proj.fromLonLat([p[1], p[0]]));
+        if (coords.length < 2) return;
+        const f = new ol.Feature({ geometry: new ol.geom.LineString(coords) });
+        f.setProperties({
+          featType: "ROUTE_LEG",
+          segIndex: idx,
+          color: seg.color || "#0284C7",
+          dashed: Boolean(seg.dashed || seg.isReturn || seg.kind === "sea" || seg.kind === "cable"),
+          highlighted: activeHighlightSeg === idx
+        });
+        routeSource.addFeature(f);
+      });
+    };
+
+    // Load current Map Mode data
+    const loadCurrentMode = async (shouldFit = true) => {
+      hidePopup();
+      activeHighlightSeg = -1;
+      const mode = getApiMode();
+      let mapData = null;
+
+      try {
+        if (mode === "DRAFT_PREVIEW" && state.draftItinerary) {
+          const snap = state.draftItinerary;
+          mapData = await api("POST", "/api/itineraries/preview/map", {
+            maLT: snap.curMa || "BAN_NHAP",
+            itinerary: snap.header || {},
+            stops: snap.stops || []
+          });
+        } else {
+          mapData = await api("GET", `/api/map/${encodeURIComponent(mode)}`);
+        }
+      } catch (err) {
+        showToast(err.message || "Không tải được lớp dữ liệu bản đồ.", "err");
+        return;
+      }
+
+      currentPins = (mapData.pins || mapData.markers || []).map(p => {
+        const ddObj = p.kind === "DD" ? (layersData.destinations || []).find(d => d.MaDDDV === p.id) : null;
+        return {
+          ...p,
+          lat: Number(p.lat ?? p.ViDo ?? 12.2405),
+          lng: Number(p.lng ?? p.KinhDo ?? 109.1925),
+          cat: ddObj?.MaLoaiDDDV || p.MaLoaiDDDV || "",
+          MaXP: ddObj?.MaXP || "",
+          color: p.color || (ddObj ? CAT_COLORS[ddObj.MaLoaiDDDV] : null) || (p.kind === "DV" ? "#0D9488" : "#1F4E79")
+        };
+      });
+      currentSegments = mapData.segments || [];
+
+      poiSource.clear();
+      currentPins.forEach(p => {
+        const f = new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat([p.lng, p.lat])) });
+        f.setProperties({ featType: "POI", pin: p, kind: p.kind, num: p.num, cat: p.cat, color: p.color, id: p.id, highlighted: false });
+        poiSource.addFeature(f);
+      });
+      renderSegments(currentSegments);
+
+      // Update Right Stops List & Directions
+      const stopWrap = document.getElementById("gisStopCards");
+      stopWrap.innerHTML = currentPins.length
+        ? currentPins.map(p => `
+            <div class="map-dir-card" data-pin-id="${esc(p.id)}" data-lat="${p.lat}" data-lng="${p.lng}">
+              <div class="map-dir-num" style="background:${esc(p.color)}">${esc(p.num || "•")}</div>
+              <div style="min-width:0;flex:1">
+                <div style="font-weight:700;font-size:12.5px;color:var(--navy-900)">${esc(p.title)}</div>
+                <div style="font-size:11px;color:var(--text-subtle)">${esc(p.sub || "")}</div>
+              </div>
+            </div>`).join("")
+        : `<div class="map-detail-box">Chưa có điểm nào trong chế độ này.</div>`;
+
+      stopWrap.querySelectorAll(".map-dir-card").forEach(el => {
+        el.onclick = () => {
+          const pin = currentPins.find(x => x.id === el.dataset.pinId);
+          if (pin) {
+            zoomToCoords(pin.lat, pin.lng, 15.5);
+            showPoiPopup(pin);
+          }
+        };
+      });
+
+      const dirs = mapData.directions || [];
+      const dirsWrap = document.getElementById("gisDirectionsWrap");
+      const dirsEmpty = document.getElementById("gisDirsEmpty");
+      const dirsList = document.getElementById("gisDirectionsList");
+      if (dirs.length) {
+        dirsWrap.classList.remove("hidden");
+        dirsEmpty.classList.add("hidden");
+        const totalKm = dirs.reduce((a, d) => a + Number(d.km || 0), 0);
+        document.getElementById("gisDirSummary").textContent = `${dirs.length} chặng • ${totalKm.toFixed(2)} km`;
+        dirsList.innerHTML = dirs.map((d, i) => `
+          <div class="map-dir-card" data-seg="${i}">
+            <div class="map-dir-num" style="background:${esc(d.color || "#0284C7")}">${d.legNo || i + 1}</div>
+            <div style="min-width:0;flex:1">
+              <div style="font-weight:700;font-size:12px">${esc(d.label || d.streetSummary)}</div>
+              <div style="font-size:11px;color:var(--text-muted)">${Number(d.km || 0).toFixed(2)} km • ~${d.minutes || 5} phút • ${esc(d.streetSummary || "")}</div>
+            </div>
+          </div>`).join("");
+        dirsList.querySelectorAll("[data-seg]").forEach(el => {
+          el.onclick = () => {
+            const idx = Number(el.dataset.seg);
+            activeHighlightSeg = activeHighlightSeg === idx ? -1 : idx;
+            renderSegments(currentSegments);
+            if (currentSegments[idx]?.pts?.length >= 2) {
+              const ex = ol.extent.boundingExtent(currentSegments[idx].pts.map(p => ol.proj.fromLonLat([p[1], p[0]])));
+              olView.fit(ex, { padding: [55, 55, 55, 55], maxZoom: 15.5, duration: 350 });
+            }
+          };
+        });
+      } else {
+        dirsWrap.classList.add("hidden");
+        dirsEmpty.classList.remove("hidden");
+      }
+
+      document.getElementById("gisClearHighlight").onclick = () => {
+        activeHighlightSeg = -1;
+        renderSegments(currentSegments);
+        fitToCurrentFeatures();
+      };
+
+      // Also populate Left Search table cleanly with current domain items
+      runLeftSearch();
+      if (shouldFit) fitToCurrentFeatures();
+    };
+
+    modeSel.onchange = () => { syncModePickers(); loadCurrentMode(true); };
+    ltSel.onchange = () => loadCurrentMode(true);
+    khSel.onchange = () => loadCurrentMode(true);
+
+    // ------------------------------------------------------------------------
+    // LEFT PANEL: DAUQUANGLOC SEARCH & ADVANCED SPATIAL/ATTRIBUTE SEARCH
+    // ------------------------------------------------------------------------
+    const renderSearchResults = (rows, targetType) => {
+      activeSearchItems = rows;
+      const metaEl = document.getElementById("olSearchMeta");
+      const wrap = document.getElementById("olSearchResults");
+      metaEl.textContent = `Tìm thấy ${rows.length} đối tượng (${targetType === "DV" ? "Đối tác DV" : targetType === "XP" ? "Xã/Phường" : "Điểm đến"}).`;
+
+      if (!rows.length) {
+        wrap.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-subtle);font-size:12px">Không tìm thấy đối tượng phù hợp.</div>`;
+        return;
+      }
+
+      wrap.innerHTML = `
+        <table class="data-table ol-res-table">
+          <thead><tr><th>Đối tượng</th><th>Khu vực / Loại</th><th>Thao tác</th></tr></thead>
+          <tbody>
+            ${rows.map((r, i) => `
+              <tr>
+                <td><b>${esc(r.TenDDDV || r.TenDVDK || r.TenXP)}</b><div style="font-size:10.5px;color:var(--text-subtle)">${esc(r.MaDDDV || r.MaDVDK || r.MaXP)}${r.distKm !== undefined ? ` • ${r.distKm.toFixed(2)} km` : ""}</div></td>
+                <td style="font-size:11px">${esc(r.TenXP || `${Number(r.areaKm2 || 0).toFixed(1)} km²`)}<div style="color:var(--teal-600);font-weight:700">${r.GiaVe !== undefined ? fmtGiaVe(r.GiaVe) : (r.ChiPhi !== undefined ? fmtMoney(r.ChiPhi) : "")}</div></td>
+                <td class="ol-res-actions">
+                  <button type="button" class="btn btn-blue btn-xs" data-zoom-idx="${i}">Zoom</button>
+                  <button type="button" class="btn btn-outline btn-xs" data-bbox-idx="${i}">Bbox</button>
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+
+      wrap.querySelectorAll("[data-zoom-idx]").forEach(btn => {
+        btn.onclick = () => {
+          const item = rows[Number(btn.dataset.zoomIdx)];
+          if (!item) return;
+          const pt = item.ViDo && item.KinhDo ? { lat: item.ViDo, lng: item.KinhDo } : (item.ring ? { lat: ringCentroid(item.ring)[0], lng: ringCentroid(item.ring)[1] } : resolvePointCoords(item, "ShapeDDDV"));
+          poiSource.getFeatures().forEach(f => f.set("highlighted", f.get("id") === (item.MaDDDV || item.MaDVDK)));
+          zoomToCoords(pt.lat, pt.lng, 16);
+          const matchPin = currentPins.find(p => p.id === (item.MaDDDV || item.MaDVDK));
+          if (matchPin) showPoiPopup(matchPin);
+          else {
+            inspectFeature(item, pt.lat, pt.lng, targetType === "DV" ? "ShapeDVDK" : "ShapeDDDV");
+            showPopup(ol.proj.fromLonLat([pt.lng, pt.lat]), `<div class="ol-pop-title">${esc(item.TenDDDV || item.TenDVDK || item.TenXP)}</div><div class="ol-pop-sub">${esc(item.TenXP || "")}</div>`);
+          }
+        };
+      });
+
+      wrap.querySelectorAll("[data-bbox-idx]").forEach(btn => {
+        btn.onclick = () => {
+          const item = rows[Number(btn.dataset.bboxIdx)];
+          if (!item) return;
+          if (item.ring && item.ring.length >= 3) {
+            highlightedWardCode = item.MaXP;
+            drawWards(true);
+            const ex = ol.extent.boundingExtent(item.ring.map(([la, lo]) => ol.proj.fromLonLat([lo, la])));
+            olView.fit(ex, { padding: [40, 40, 40, 40], duration: 350 });
+          } else {
+            const pt = item.ViDo && item.KinhDo ? { lat: item.ViDo, lng: item.KinhDo } : resolvePointCoords(item, "ShapeDDDV");
+            const ward = (layersData.wards || []).find(w => w.MaXP === item.MaXP);
+            if (ward && ward.ring?.length >= 3) {
+              highlightedWardCode = ward.MaXP;
+              drawWards(true);
+              const ex = ol.extent.boundingExtent(ward.ring.map(([la, lo]) => ol.proj.fromLonLat([lo, la])));
+              olView.fit(ex, { padding: [45, 45, 45, 45], duration: 350 });
+            } else {
+              zoomToCoords(pt.lat, pt.lng, 15.2);
+            }
+          }
+        };
+      });
+    };
+
+    const runLeftSearch = () => {
+      const kw = (document.getElementById("olSearchWhat")?.value || "").trim().toLowerCase();
+      const target = document.getElementById("olSearchTarget")?.value || "DD";
+      const ward = document.getElementById("olSearchWhere")?.value || "";
+      const list = target === "DV" ? (layersData.partners || []) : target === "XP" ? (layersData.wards || []) : (layersData.destinations || []);
+      const filtered = list.filter(x => {
+        if (ward && target !== "XP" && x.MaXP !== ward) return false;
+        if (ward && target === "XP" && x.MaXP !== ward) return false;
+        if (!kw) return true;
+        return `${x.MaDDDV || ""} ${x.TenDDDV || ""} ${x.MaDVDK || ""} ${x.TenDVDK || ""} ${x.MaXP || ""} ${x.TenXP || ""} ${x.TenLoaiDDDV || ""}`.toLowerCase().includes(kw);
+      });
+      renderSearchResults(filtered, target);
+    };
+
+    document.getElementById("olBtnSearchRun").onclick = runLeftSearch;
+    document.getElementById("olSearchWhat").addEventListener("keydown", (e) => { if (e.key === "Enter") runLeftSearch(); });
+    document.getElementById("olBtnSearchReset").onclick = () => {
+      document.getElementById("olSearchWhat").value = "";
+      document.getElementById("olSearchWhere").value = "";
+      highlightedWardCode = "";
+      drawWards(document.getElementById("chkLayerWards").checked);
+      poiSource.getFeatures().forEach(f => f.set("highlighted", false));
+      runLeftSearch();
+    };
+
+    // Advanced Search Modal (Tìm kiếm thuộc tính / không gian / xung quanh)
+    const openAdvancedSearchModal = () => {
+      const catOpts = (state.lookups?.loaiDDDV || []).map(c => `<option value="${esc(c.MaLoaiDDDV)}">${esc(c.TenLoaiDDDV)}</option>`).join("");
+      const wardOpts = wardsList.map(w => `<option value="${esc(w.MaXP)}">${esc(w.TenXP)}</option>`).join("");
+      showModal({
+        title: "Tìm kiếm nâng cao (Thuộc tính & Không gian GIS)",
+        large: true,
+        bodyHtml: `
+          <div class="tab-bar" style="margin-bottom:12px">
+            <button type="button" class="tab-btn active" id="advTabAttr">Tìm kiếm thuộc tính</button>
+            <button type="button" class="tab-btn" id="advTabSpatial">Tìm kiếm không gian (Xã/Phường)</button>
+            <button type="button" class="tab-btn" id="advTabRadius">Tìm kiếm xung quanh (Bán kính)</button>
+          </div>
+          <div id="advPaneAttr" class="form-grid">
+            <div class="field"><label>Loại điểm đến</label><select id="advAttrCat"><option value="">-- Tất cả --</option>${catOpts}</select></div>
+            <div class="field"><label>Giá vé tối đa (VNĐ)</label><input id="advAttrMaxPrice" type="number" min="0" placeholder="Ví dụ: 100000" /></div>
+            <div class="field col-span-2"><label>Từ khóa tên / mô tả</label><input id="advAttrKw" placeholder="Nhập từ khóa thuộc tính..." /></div>
+          </div>
+          <div id="advPaneSpatial" class="form-grid hidden">
+            <div class="field"><label>Xã / Phường ranh giới *</label><select id="advSpWard">${wardOpts}</select></div>
+            <div class="field"><label>Lớp đối tượng</label><select id="advSpLayer"><option value="DD">Điểm đến dịch vụ</option>${isAdmin ? `<option value="DV">Đối tác DV đi kèm</option>` : ""}</select></div>
+          </div>
+          <div id="advPaneRadius" class="form-grid hidden">
+            <div class="field"><label>Vĩ độ tâm (Lat)</label><input id="advRadLat" type="number" step="0.0001" value="${NT_CENTER[0]}" /></div>
+            <div class="field"><label>Kinh độ tâm (Lng)</label><input id="advRadLng" type="number" step="0.0001" value="${NT_CENTER[1]}" /></div>
+            <div class="field"><label>Bán kính (m)</label><input id="advRadMeters" type="number" min="100" max="20000" value="2000" /></div>
+            <div class="field"><label>Đối tượng tìm</label><select id="advRadLayer"><option value="DD">Điểm đến dịch vụ</option>${isAdmin ? `<option value="DV">Đối tác DV đi kèm</option>` : ""}</select></div>
+          </div>`,
+        footHtml: `<button type="button" class="btn btn-primary" id="advExecBtn">${ico("search", 14)} Thực hiện truy vấn &amp; Hiển thị bản đồ</button><button type="button" class="btn btn-outline" onclick="closeModal()">Đóng</button>`
+      });
+
+      let advMode = "attr";
+      const sw = (m) => {
+        advMode = m;
+        document.getElementById("advTabAttr").classList.toggle("active", m === "attr");
+        document.getElementById("advTabSpatial").classList.toggle("active", m === "spatial");
+        document.getElementById("advTabRadius").classList.toggle("active", m === "radius");
+        document.getElementById("advPaneAttr").classList.toggle("hidden", m !== "attr");
+        document.getElementById("advPaneSpatial").classList.toggle("hidden", m !== "spatial");
+        document.getElementById("advPaneRadius").classList.toggle("hidden", m !== "radius");
+      };
+      document.getElementById("advTabAttr").onclick = () => sw("attr");
+      document.getElementById("advTabSpatial").onclick = () => sw("spatial");
+      document.getElementById("advTabRadius").onclick = () => sw("radius");
+
+      document.getElementById("advExecBtn").onclick = () => {
+        analysisSource.clear();
+        if (advMode === "attr") {
+          const cat = document.getElementById("advAttrCat").value;
+          const maxP = Number(document.getElementById("advAttrMaxPrice").value || 0);
+          const kw = (document.getElementById("advAttrKw").value || "").trim().toLowerCase();
+          const matched = (layersData.destinations || []).filter(d => {
+            if (cat && d.MaLoaiDDDV !== cat) return false;
+            if (maxP > 0 && Number(d.GiaVe || 0) > maxP) return false;
+            if (kw && !`${d.MaDDDV} ${d.TenDDDV} ${d.TenXP}`.toLowerCase().includes(kw)) return false;
+            return true;
+          });
+          document.getElementById("olSearchTarget").value = "DD";
+          renderSearchResults(matched, "DD");
+          const setIds = new Set(matched.map(x => x.MaDDDV));
+          poiSource.getFeatures().forEach(f => f.set("highlighted", setIds.has(f.get("id"))));
+          showToast(`Truy vấn thuộc tính: ${matched.length} điểm đến phù hợp.`, "ok");
+        } else if (advMode === "spatial") {
+          const xp = document.getElementById("advSpWard").value;
+          const lyr = document.getElementById("advSpLayer").value;
+          const ward = wardsList.find(w => w.MaXP === xp);
+          const srcList = lyr === "DV" ? (layersData.partners || []) : (layersData.destinations || []);
+          const matched = srcList.filter(x => x.MaXP === xp || (ward?.ring?.length >= 3 && pointInRing(x.ViDo, x.KinhDo, ward.ring)));
+          highlightedWardCode = xp;
+          drawWards(true);
+          if (ward?.ring?.length >= 3) {
+            olView.fit(ol.extent.boundingExtent(ward.ring.map(([la, lo]) => ol.proj.fromLonLat([lo, la]))), { padding: [45, 45, 45, 45], duration: 350 });
+          }
+          renderSearchResults(matched, lyr);
+          showToast(`Không gian [${ward?.TenXP || xp}]: ${matched.length} đối tượng.`, "ok");
+        } else {
+          const la = Number(document.getElementById("advRadLat").value || NT_CENTER[0]);
+          const ln = Number(document.getElementById("advRadLng").value || NT_CENTER[1]);
+          const rMeters = Math.max(100, Number(document.getElementById("advRadMeters").value || 2000));
+          const lyr = document.getElementById("advRadLayer").value;
+          runSpatialBufferAt(la, ln, rMeters, lyr);
+        }
+        closeModal();
+      };
+    };
+    document.getElementById("olOpenAdvSearch").onclick = openAdvancedSearchModal;
+    document.getElementById("olAdvSearchTopBtn").onclick = openAdvancedSearchModal;
+
+    // ------------------------------------------------------------------------
+    // BOTTOM TOOL DOCK: TÌM ĐƯỜNG A -> B, ĐI TỚI PHƯỜNG, ĐO LƯỜNG, VÙNG ĐỆM
+    // ------------------------------------------------------------------------
+    let pickStep = 0;
+    const runCustomRoute = async () => {
+      const parseCoord = (val) => {
+        const parts = String(val || "").split(/[\s,;]+/).map(Number).filter(Number.isFinite);
+        if (parts.length < 2) return null;
+        return parts[0] > 50 ? [parts[1], parts[0]] : [parts[0], parts[1]];
+      };
+      const a = parseCoord(document.getElementById("olRouteStart").value);
+      const b = parseCoord(document.getElementById("olRouteEnd").value);
+      if (!a || !b) { showToast("Vui lòng nhập hoặc chọn đủ Tọa độ điểm đi (A) và điểm đến (B)!", "warn"); return; }
+
+      customRouteSource.clear();
+      const fA = new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat([a[1], a[0]])) });
+      fA.setProperties({ kind: "endpoint", role: "A" });
+      const fB = new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat([b[1], b[0]])) });
+      fB.setProperties({ kind: "endpoint", role: "B" });
+      customRouteSource.addFeatures([fA, fB]);
+
+      let routeRes = null;
+      try {
+        routeRes = await api("GET", `/api/gis/route?fromLat=${a[0]}&fromLng=${a[1]}&toLat=${b[0]}&toLng=${b[1]}`);
+      } catch {
+        const km = Number((havKm(a, b) * 1.24).toFixed(2));
+        routeRes = { km, minutes: Math.max(2, Math.round((km / 28) * 60)), streets: ["Đường Nha Trang"], pts: [a, b] };
+      }
+
+      const lineCoords = (routeRes.pts || [a, b]).map(p => ol.proj.fromLonLat([p[1], p[0]]));
+      const fLine = new ol.Feature({ geometry: new ol.geom.LineString(lineCoords) });
+      fLine.setProperties({ kind: "route" });
+      customRouteSource.addFeature(fLine);
+      olView.fit(fLine.getGeometry().getExtent(), { padding: [55, 55, 55, 55], maxZoom: 15.5, duration: 350 });
+      document.getElementById("olRouteResult").innerHTML =
+        `<b>${Number(routeRes.km || 0).toFixed(2)} km (~${routeRes.minutes || 5} phút)</b> • Qua: ${esc((routeRes.streets || []).join(" → "))}`;
+    };
+
+    document.getElementById("olBtnFindRoute").onclick = runCustomRoute;
+    document.getElementById("olBtnClearRoute").onclick = () => {
+      customRouteSource.clear();
+      document.getElementById("olRouteStart").value = "";
+      document.getElementById("olRouteEnd").value = "";
+      document.getElementById("olRouteResult").textContent = "Đã xóa tuyến đường tìm kiếm.";
+      pickStep = 0;
+    };
+
+    document.getElementById("olGoToWard").onchange = (e) => {
+      const code = e.target.value;
+      highlightedWardCode = code;
+      drawWards(true);
+      document.getElementById("chkLayerWards").checked = true;
+      const ward = wardsList.find(w => w.MaXP === code);
+      if (ward && ward.ring?.length >= 3) {
+        const ex = ol.extent.boundingExtent(ward.ring.map(([la, lo]) => ol.proj.fromLonLat([lo, la])));
+        olView.fit(ex, { padding: [45, 45, 45, 45], duration: 350 });
+        const cntDD = (layersData.destinations || []).filter(d => d.MaXP === code).length;
+        showToast(`${ward.TenXP}: Diện tích ${Number(ward.areaKm2 || 0).toFixed(2)} km² • ${cntDD} điểm đến.`, "ok");
+      }
+    };
+
+    const runSpatialBufferAt = (lat, lng, radiusMeters = 1500, targetLayer = "DD") => {
+      analysisSource.clear();
+      const radiusKm = radiusMeters / 1000;
+      const center3857 = ol.proj.fromLonLat([lng, lat]);
+      const circleGeom = new ol.geom.Circle(center3857, radiusMeters / Math.cos(toRad(lat)));
+      analysisSource.addFeature(new ol.Feature({ geometry: circleGeom }));
+      analysisSource.addFeature(new ol.Feature({ geometry: new ol.geom.Point(center3857) }));
+
+      const pool = targetLayer === "DV" ? (layersData.partners || []) : (layersData.destinations || []);
+      const inside = pool
+        .map(p => ({ ...p, distKm: havKm([lat, lng], [p.ViDo, p.KinhDo]) }))
+        .filter(p => p.distKm <= radiusKm)
+        .sort((a, b) => a.distKm - b.distKm);
+
+      renderSearchResults(inside, targetLayer);
+      document.getElementById("gisReadoutText").textContent =
+        `Vùng đệm ${(radiusMeters / 1000).toFixed(2)} km tại (${lat.toFixed(4)}, ${lng.toFixed(4)}): tìm thấy ${inside.length} đối tượng.`;
+      document.getElementById("gisFloatReadout").classList.remove("hidden");
+      olView.fit(circleGeom.getExtent(), { padding: [45, 45, 45, 45], duration: 350 });
+    };
+
+    // OpenLayers Draw Interaction for Measure Length & Area (Yellow Badges like DauQuangLoc)
+    let measureDraw = null;
+    const clearMeasure = () => {
+      if (measureDraw) { map.removeInteraction(measureDraw); measureDraw = null; }
+      measureSource.clear();
+      while (measureTooltips.length) map.removeOverlay(measureTooltips.pop());
+      document.getElementById("olMeasureResult").textContent = "Đã xóa kết quả đo đạc.";
+      document.getElementById("gisFloatReadout").classList.add("hidden");
+    };
+    document.getElementById("olBtnClearMeasure").onclick = () => {
+      document.querySelector('input[name="olMeasureMode"][value="none"]').checked = true;
+      clearMeasure();
+    };
+
+    const formatLengthLabel = (line) => {
+      const len = ol.sphere.getLength(line);
+      return len >= 1000 ? `${(len / 1000).toFixed(2)} km (${len.toFixed(0)} m)` : `${len.toFixed(2)} m`;
+    };
+    const formatAreaLabel = (poly) => {
+      const area = ol.sphere.getArea(poly);
+      return area >= 10000 ? `${(area / 10000).toFixed(2)} ha` : `${area.toFixed(1)} m²`;
+    };
+
+    document.querySelectorAll('input[name="olMeasureMode"]').forEach(radio => {
+      radio.onchange = () => {
+        if (measureDraw) { map.removeInteraction(measureDraw); measureDraw = null; }
+        const val = radio.value;
+        if (val === "none") return;
+
+        const geomType = val === "area" ? "Polygon" : "LineString";
+        measureDraw = new ol.interaction.Draw({ source: measureSource, type: geomType });
+        map.addInteraction(measureDraw);
+
+        let tipEl = null, tipOverlay = null, listener = null;
+        measureDraw.on("drawstart", (evt) => {
+          tipEl = document.createElement("div");
+          tipEl.className = "ol-tooltip ol-tooltip-measure";
+          tipOverlay = new ol.Overlay({ element: tipEl, offset: [0, -14], positioning: "bottom-center" });
+          map.addOverlay(tipOverlay);
+          measureTooltips.push(tipOverlay);
+          listener = evt.feature.getGeometry().on("change", (gEvt) => {
+            const g = gEvt.target;
+            const out = geomType === "Polygon" ? formatAreaLabel(g) : formatLengthLabel(g);
+            const coord = geomType === "Polygon" ? g.getInteriorPoint().getCoordinates() : g.getLastCoordinate();
+            tipEl.textContent = out;
+            tipOverlay.setPosition(coord);
+            document.getElementById("olMeasureResult").innerHTML = `Kết quả đo: <b style="color:#B45309">${out}</b>`;
+          });
+        });
+        measureDraw.on("drawend", () => {
+          if (tipEl) tipEl.className = "ol-tooltip ol-tooltip-static";
+          if (tipOverlay) tipOverlay.setOffset([0, -8]);
+          if (listener && ol.Observable) ol.Observable.unByKey(listener);
+        });
       };
     });
 
-    // OSRM Refine
-    osrmBtn.onclick = async () => {
-      if (navigator.onLine === false || activeKey === "offline") {
-        showToast("Đang ở chế độ Offline — dùng lộ trình đường bộ cục bộ.", "warn");
+    // Clear all map overlays & tools
+    document.getElementById("olActClearAll").onclick = () => {
+      clearMeasure();
+      analysisSource.clear();
+      customRouteSource.clear();
+      highlightedWardCode = "";
+      drawWards(document.getElementById("chkLayerWards").checked);
+      poiSource.getFeatures().forEach(f => f.set("highlighted", false));
+      hidePopup();
+      document.getElementById("olBtnClearRoute").click();
+      document.querySelector('input[name="olMeasureMode"][value="none"]').checked = true;
+      showToast("Đã xóa toàn bộ lớp phân tích, đo đạc và lộ trình tạm.", "ok");
+    };
+    document.getElementById("gisClearAnalysisBtn").onclick = () => {
+      analysisSource.clear();
+      document.getElementById("gisFloatReadout").classList.add("hidden");
+    };
+
+    // Map click handler (POI Identify / Route A->B Pick / Spatial Buffer / Ward Identify)
+    map.on("singleclick", (evt) => {
+      if (measureDraw) return; // Draw interaction handles clicks during measure
+      const [lon, lat] = ol.proj.toLonLat(evt.coordinate);
+
+      if (document.getElementById("olChkRoutePick").checked) {
+        if (pickStep % 2 === 0) {
+          document.getElementById("olRouteStart").value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+          showToast("Đã chọn Điểm đi (A). Click tiếp điểm đến (B)!", "ok");
+        } else {
+          document.getElementById("olRouteEnd").value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+          runCustomRoute();
+        }
+        pickStep++;
         return;
       }
-      const roadItems = segItems.filter(it => it && it.kind === "road" && it.pts.length >= 2);
-      if (!roadItems.length) return;
-      const seqAtClick = renderSeq;
-      osrmBtn.disabled = true;
-      osrmBtn.textContent = "OSRM...";
-      let refined = 0;
-      try {
-        for (const item of roadItems) {
-          if (seqAtClick !== renderSeq) return;
-          const pStart = item.pts[0];
-          const pEnd = item.pts[item.pts.length - 1];
-          if (havKm(pStart, pEnd) < 0.03) continue;
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 3000);
-          try {
-            const url = `https://router.project-osrm.org/route/v1/driving/${pStart[1]},${pStart[0]};${pEnd[1]},${pEnd[0]}?overview=full&geometries=geojson&steps=true`;
-            const resp = await fetch(url, { signal: ctrl.signal });
-            if (!resp.ok) continue;
-            const json = await resp.json();
-            const route = json?.routes?.[0];
-            const coords = route?.geometry?.coordinates;
-            if (!Array.isArray(coords) || coords.length < 2) continue;
 
-            const newPts = coords.map(([lng, lat]) => [lat, lng]);
-            item.pts = newPts;
-            item.poly.setLatLngs(newPts);
-            const distKm = Number((route.distance / 1000).toFixed(2));
-            const mins = Math.max(1, Math.round(route.duration / 60));
-            const osrmSteps = [];
-            (route.legs?.[0]?.steps || []).forEach(st => {
-              if (st.distance < 15) return;
-              const stName = st.name ? `theo ${st.name}` : "tiếp tục lộ trình";
-              osrmSteps.push(`Đi ${stName} (${Math.round(st.distance)} m)`);
-            });
-            const updatedSeg = { ...item.seg, distKm, mins };
-            const tipHtml = buildSegTooltip(updatedSeg, item.kind, newPts, item.idx);
-            item.poly.setTooltipContent(tipHtml);
-            if (item.arrowMk) routeGroup.removeLayer(item.arrowMk);
-            item.arrowMk = createArrowMarker(newPts, item.color, tipHtml);
-
-            const dirMatch = activeDirections.find(d => (d.segIndex ?? d.segmentIndex) === item.idx) || activeDirections[item.idx];
-            if (dirMatch) {
-              dirMatch.points = newPts;
-              dirMatch.distKm = distKm;
-              dirMatch.mins = mins;
-              if (osrmSteps.length) dirMatch.steps = osrmSteps;
-            }
-            refined++;
-          } catch {} finally { clearTimeout(timer); }
-        }
-        if (seqAtClick === renderSeq) {
-          if (refined > 0) {
-            renderDirectionsPanel(activeDirections);
-            showToast(`Đã tinh chỉnh ${refined} chặng đường bộ từ OSRM.`, "ok");
-          } else {
-            showToast("Không kết nối được OSRM — giữ nguyên dữ liệu đường bộ nội bộ.", "warn");
-          }
-        }
-      } finally {
-        osrmBtn.disabled = false;
-        osrmBtn.textContent = "OSRM";
-      }
-    };
-
-    const backDraftBtn = document.getElementById("mapBackDraft");
-    if (backDraftBtn) backDraftBtn.onclick = () => navigate("itineraries", "RESTORE_DRAFT");
-    selMode.onchange = () => { syncContextPickers(); renderMapData(); };
-    selLt.onchange = renderMapData;
-    selKh.onchange = renderMapData;
-    document.getElementById("mapReload").onclick = async () => {
-      await loadGisLayers(true);
-      renderWardsLayer();
-      await renderMapData();
-    };
-    document.getElementById("mapGMapBtn").onclick = () => {
-      if (!curPin) { showToast("Chưa có điểm nào được chọn!", "warn"); return; }
-      api("POST", "/api/native/open-url", { url: `https://www.google.com/maps?q=${curPin.lat},${curPin.lng}` });
-    };
-    document.getElementById("mapOpenObjBtn").onclick = () => {
-      if (!curPin) return;
-      if (curPin.kind === "DD") {
-        if (s.isAdmin || s.isNV) navigate("destinations", curPin.id);
-        else if (s.isKH) navigate("lookup", curPin.id);
-      } else if (curPin.kind === "DV" && isAdmin) navigate("catalog", "DVDiKem");
-      else if (curPin.kind === "XP" && isAdmin) navigate("catalog", "XaPhuong");
-      else if (curPin.kind === "DRAFT_HOME" && !isGuest) navigate("itineraries", "RESTORE_DRAFT");
-      else if (curPin.kind === "HOME" && !isGuest) navigate("itineraries", curPin.id);
-    };
-
-    // ========================================================================
-    // REAL-TIME PERSONAL LOCATION & MOVING TRACKER
-    // ========================================================================
-    const liveGroup = L.layerGroup().addTo(map);
-    const livePeersGroup = L.layerGroup().addTo(map);
-    let selfMarker = null;
-    let selfAccCircle = null;
-    let gpsWatchId = null;
-    let capWatchId = null;
-    let simTimer = null;
-    let peersTimer = null;
-    let followUser = true;
-    let lastPushTs = 0;
-
-    function getDeviceId() {
-      try {
-        let did = localStorage.getItem("dkt_device_id");
-        if (!did) {
-          did = "D" + Math.random().toString(36).slice(2, 10);
-          localStorage.setItem("dkt_device_id", did);
-        }
-        return did;
-      } catch { return "WEB"; }
-    }
-
-    function isMapAlive() {
-      const el = document.getElementById("leafletMap");
-      return Boolean(el && document.body.contains(el) && map && map._mapPane && map._loaded);
-    }
-
-    function updateSelfMarker(lat, lng, accuracy = 15, speedKmh = 0, heading = 0, pushCloud = true) {
-      if (!isMapAlive()) {
-        stopLiveTracking();
-        stopSimulation();
+      const idMode = document.getElementById("olIdentifyMode").value;
+      if (idMode === "buffer") {
+        runSpatialBufferAt(lat, lon, Number(document.getElementById("olBufferMeters").value || 1500));
         return;
       }
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-      if (!selfAccCircle) {
-        selfAccCircle = L.circle([lat, lng], {
-          radius: Math.max(8, accuracy),
-          color: "#0284C7",
-          weight: 1.5,
-          opacity: 0.45,
-          fillColor: "#38BDF8",
-          fillOpacity: 0.16
-        }).addTo(liveGroup);
-      } else {
-        selfAccCircle.setLatLng([lat, lng]);
-        selfAccCircle.setRadius(Math.max(8, accuracy));
-      }
 
-      const tip = `<b>Vị trí của bạn</b><br/>${lat.toFixed(5)}, ${lng.toFixed(5)}<br/>Tốc độ: ${Number(speedKmh || 0).toFixed(1)} km/h • Sai số ~${Math.round(accuracy)}m`;
-      if (!selfMarker) {
-        const icon = L.divIcon({
-          className: "live-gps-wrap",
-          html: `<div class="live-gps-beacon"><span class="live-gps-pulse"></span><span class="live-gps-dot"></span></div>`,
-          iconSize: [24, 24],
-          iconAnchor: [12, 12]
-        });
-        selfMarker = L.marker([lat, lng], { icon, zIndexOffset: 1000 }).bindPopup(tip).addTo(liveGroup);
-      } else {
-        selfMarker.setLatLng([lat, lng]);
-        selfMarker.setPopupContent(tip);
-      }
-
-      if (followUser && isMapAlive()) {
-        try { map.panTo([lat, lng], { animate: false }); } catch {}
-      }
-      if (floatReadout) {
-        floatReadout.classList.remove("hidden");
-        floatReadout.textContent = `GPS thực: ${lat.toFixed(5)}°, ${lng.toFixed(5)}° • ${Number(speedKmh || 0).toFixed(1)} km/h`;
-      }
-
-      if (pushCloud && Date.now() - lastPushTs >= 3500) {
-        lastPushTs = Date.now();
-        const curLtVal = selMode.value === "ITINERARY" && String(selLt.value || "").startsWith("LT:")
-          ? selLt.value.slice(3)
-          : "";
-        api("POST", "/api/gis/live-location", {
-          lat,
-          lng,
-          accuracy,
-          speed: speedKmh,
-          heading,
-          maLT: curLtVal || null,
-          deviceId: getDeviceId()
-        }).catch(() => {});
-      }
-    }
-
-    async function refreshLivePeers() {
-      if (isGuest || !isMapAlive()) return;
-      try {
-        const rows = await api("GET", "/api/gis/live-locations");
-        if (!isMapAlive()) return;
-        livePeersGroup.clearLayers();
-        const myPrefix = s.isKH ? `KH:${s.maKH}` : (s.maNV ? `NV:${s.maNV}` : "");
-        (rows || []).forEach(r => {
-          if (!r || (myPrefix && r.MaPhien === myPrefix)) return;
-          const la = Number(r.ViDo), ln = Number(r.KinhDo);
-          if (!Number.isFinite(la) || !Number.isFinite(ln)) return;
-          L.circleMarker([la, ln], {
-            radius: 7,
-            color: "#ffffff",
-            weight: 2,
-            fillColor: "#0D9488",
-            fillOpacity: 0.95
-          }).bindTooltip(`${esc(r.HoTen || r.TenDangNhap)} • ${Number(r.TocDoKmh || 0).toFixed(1)} km/h`).addTo(livePeersGroup);
-        });
-      } catch {}
-    }
-
-    async function stopLiveTracking() {
-      const btnGps = document.getElementById("gisLiveGpsBtn");
-      if (btnGps) btnGps.classList.remove("btn-accent");
-      if (gpsWatchId !== null && navigator.geolocation) {
-        try { navigator.geolocation.clearWatch(gpsWatchId); } catch {}
-        gpsWatchId = null;
-      }
-      if (capWatchId !== null && window.Capacitor?.Plugins?.Geolocation) {
-        try { await window.Capacitor.Plugins.Geolocation.clearWatch({ id: capWatchId }); } catch {}
-        capWatchId = null;
-      }
-      if (peersTimer) {
-        clearInterval(peersTimer);
-        peersTimer = null;
-      }
-    }
-
-    function stopSimulation() {
-      const btnSim = document.getElementById("gisSimMoveBtn");
-      if (btnSim) btnSim.classList.remove("btn-accent");
-      if (simTimer) {
-        clearInterval(simTimer);
-        simTimer = null;
-      }
-    }
-
-    async function startLiveTracking() {
-      stopSimulation();
-      followUser = true;
-      const btnGps = document.getElementById("gisLiveGpsBtn");
-      if (btnGps) btnGps.classList.add("btn-accent");
-
-      if (!peersTimer) {
-        refreshLivePeers();
-        peersTimer = setInterval(refreshLivePeers, 5000);
-      }
-
-      const capGeo = window.Capacitor?.Plugins?.Geolocation;
-      if (capGeo && typeof capGeo.watchPosition === "function") {
-        try {
-          await capGeo.requestPermissions();
-          capWatchId = await capGeo.watchPosition({ enableHighAccuracy: true, timeout: 10000, maximumAge: 1000 }, (pos, err) => {
-            if (err || !pos?.coords) return;
-            const c = pos.coords;
-            const spd = c.speed ? c.speed * 3.6 : 0;
-            updateSelfMarker(c.latitude, c.longitude, c.accuracy || 12, spd, c.heading || 0, true);
-          });
-          showToast("Đã bật định vị GPS thời gian thực.", "ok");
-          return;
-        } catch {}
-      }
-
-      if (!navigator.geolocation) {
-        showToast("Thiết bị chưa hỗ trợ GPS trình duyệt — hãy dùng nút Mô phỏng di chuyển.", "warn");
-        return;
-      }
-      gpsWatchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          const c = pos.coords;
-          const spd = c.speed ? c.speed * 3.6 : 0;
-          updateSelfMarker(c.latitude, c.longitude, c.accuracy || 15, spd, c.heading || 0, true);
-        },
-        (err) => {
-          showToast("Không lấy được tín hiệu GPS (" + (err.message || err.code) + ") — hãy dùng Mô phỏng di chuyển.", "warn");
-          stopLiveTracking();
-        },
-        { enableHighAccuracy: true, maximumAge: 1500, timeout: 10000 }
-      );
-      showToast("Đã bật theo dõi vị trí cá nhân thời gian thực.", "ok");
-    }
-
-    function startSimulation() {
-      stopLiveTracking();
-      followUser = true;
-      const btnSim = document.getElementById("gisSimMoveBtn");
-      if (btnSim) btnSim.classList.add("btn-accent");
-
-      let pathPts = [];
-      segItems.forEach(seg => {
-        if (seg && Array.isArray(seg.pts) && seg.pts.length >= 2) {
-          pathPts.push(...seg.pts);
-        }
+      const hit = map.forEachFeatureAtPixel(evt.pixel, (f) => f, {
+        layerFilter: (l) => l === poiLayer || l === wardLayer
       });
-      if (pathPts.length < 2 && currentPins.length >= 2) {
-        pathPts = currentPins.map(p => [p.lat, p.lng]);
-      }
-      if (pathPts.length < 2) {
-        pathPts = [
-          [12.2451, 109.1943],
-          [12.2423, 109.1968],
-          [12.2523, 109.1921],
-          [12.2655, 109.1953],
-          [12.2723, 109.2050],
-          [12.2451, 109.1943]
-        ];
+
+      if (hit && hit.get("featType") === "POI" && idMode === "feature") {
+        showPoiPopup(hit.get("pin"));
+        return;
       }
 
-      let segIdx = 0;
-      let t = 0;
-      const stepFraction = 0.08;
-      updateSelfMarker(pathPts[0][0], pathPts[0][1], 8, 28, 0, true);
-      simTimer = setInterval(() => {
-        t += stepFraction;
-        if (t >= 1) {
-          t = 0;
-          segIdx = (segIdx + 1) % (pathPts.length - 1);
-        }
-        const a = pathPts[segIdx];
-        const b = pathPts[segIdx + 1];
-        const lat = a[0] + (b[0] - a[0]) * t;
-        const lng = a[1] + (b[1] - a[1]) * t;
-        const hdg = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
-        updateSelfMarker(lat, lng, 8, 28.5, hdg, true);
-      }, 450);
-      showToast("Đang mô phỏng chuyển động thời gian thực trên bản đồ.", "ok");
-    }
+      if (hit && hit.get("featType") === "WARD") {
+        const wName = hit.get("name");
+        const wId = hit.get("id");
+        showPopup(evt.coordinate, `
+          <div class="ol-pop-title">${esc(wName)} <span class="badge badge-teal">${esc(wId)}</span></div>
+          <div class="ol-pop-meta">Diện tích: ${Number(hit.get("areaKm2") || 0).toFixed(2)} km² • Chu vi: ${Number(hit.get("perimeterKm") || 0).toFixed(2)} km<br/>Tọa độ click: ${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E</div>`);
+        inspectFeature({ title: wName, id: wId }, lat, lon);
+        return;
+      }
 
-    document.getElementById("gisLiveGpsBtn").onclick = () => {
-      if (gpsWatchId !== null || capWatchId !== null) stopLiveTracking();
-      else startLiveTracking();
-    };
-    document.getElementById("gisSimMoveBtn").onclick = () => {
-      if (simTimer) stopSimulation();
-      else startSimulation();
-    };
-    map.on("dragstart", () => { followUser = false; });
-    window._dktMapCleanup = () => {
-      try { stopLiveTracking(); } catch {}
-      try { stopSimulation(); } catch {}
-      try { map.stop(); map.remove(); } catch {}
-    };
-    map.on("remove", () => {
-      stopLiveTracking();
-      stopSimulation();
+      const ward = findWardAt(lat, lon, layersData.wards);
+      if (ward) {
+        showPopup(evt.coordinate, `<div class="ol-pop-title">${esc(ward.TenXP)}</div><div class="ol-pop-meta">Tọa độ: ${lat.toFixed(5)}°N, ${lon.toFixed(5)}°E</div>`);
+      } else {
+        hidePopup();
+      }
     });
 
-    renderWardsLayer();
-    await renderMapData();
+    // Export PNG & PDF (OpenLayers Canvas Compositing — DauQuangLoc Feature)
+    document.getElementById("olActPng").onclick = () => {
+      buildOlMapCanvasSnapshot(map, (canvas) => {
+        try {
+          const url = canvas.toDataURL("image/png");
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `Dokkaebi_WebGIS_${getApiMode().replace(/[:]/g, "_")}.png`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          showToast("Đã xuất bản đồ PNG từ OpenLayers Canvas.", "ok");
+        } catch {
+          showToast("Nền tile ngoại tuyến: chuyển sang OpenStreetMap / Ngoại tuyến Nha Trang để xuất PNG!", "warn");
+        }
+      });
+    };
+
+    document.getElementById("olActPdf").onclick = () => {
+      const page = document.getElementById("olPageSize").value;
+      const dpi = document.getElementById("olDpi").value;
+      buildOlMapCanvasSnapshot(map, (canvas) => {
+        let dataUrl = "";
+        try { dataUrl = canvas.toDataURL("image/png"); } catch {}
+        const pa = document.getElementById("printArea");
+        pa.className = "";
+        pa.innerHTML = `
+          <div style="padding:18px;font-family:'Segoe UI',Arial,sans-serif">
+            <h2 style="margin:0 0 4px;color:#0F2942">BẢN ĐỒ WEBGIS DU LỊCH TP. NHA TRANG — DOKKAEBI TRAVEL</h2>
+            <p style="margin:0 0 12px;color:#475569;font-size:12px">Khổ giấy: ${esc(page.toUpperCase())} • Độ phân giải: ${esc(dpi)} DPI • Chế độ: ${esc(getApiMode())}</p>
+            ${dataUrl ? `<img src="${dataUrl}" style="width:100%;max-height:700px;object-fit:contain;border:1px solid #cbd5e1;border-radius:8px" />` : `<p>Ảnh đang ở lớp nền bên ngoài; vui lòng chọn nền OpenStreetMap/Ngoại tuyến trước khi in PDF.</p>`}
+          </div>`;
+        setTimeout(() => { window.print(); pa.className = "hidden"; pa.innerHTML = ""; }, 200);
+      });
+    };
+
+    // Export GeoJSON / KML / GPX
+    const expBtn = document.getElementById("gisExportDropBtn");
+    const expMenu = document.getElementById("gisExportDropMenu");
+    expBtn.onclick = (e) => { e.stopPropagation(); expMenu.classList.toggle("hidden"); };
+    document.addEventListener("click", () => expMenu.classList.add("hidden"), { once: false });
+    expMenu.querySelectorAll("[data-export]").forEach(btn => {
+      btn.onclick = () => {
+        expMenu.classList.add("hidden");
+        const fmt = btn.dataset.export;
+        const feats = [
+          ...currentPins.map(p => ({ type: "Feature", geometry: { type: "Point", coordinates: [p.lng, p.lat] }, properties: p })),
+          ...currentSegments.map((seg, i) => ({ type: "Feature", geometry: { type: "LineString", coordinates: (seg.pts || []).map(pt => [pt[1], pt[0]]) }, properties: { title: `Segment ${i + 1}` } }))
+        ];
+        if (fmt === "geojson") triggerDownloadText("NhaTrang_GIS.geojson", "application/geo+json", buildFeatureGeoJson(feats));
+        if (fmt === "kml") triggerDownloadText("NhaTrang_GIS.kml", "application/vnd.google-earth.kml+xml", buildFeatureKml(feats));
+        if (fmt === "gpx") triggerDownloadText("NhaTrang_GIS.gpx", "application/gpx+xml", buildFeatureGpx(feats));
+        showToast(`Đã xuất dữ liệu ${fmt.toUpperCase()} thành công.`, "ok");
+      };
+    });
+
+    // Live GPS Tracking + Real-time Smooth Marker Interpolation
+    let gpsWatchId = null;
+    let livePollTimer = null;
+    let gpsActive = false;
+    let lastPos = null;
+    const animMap = new Map();
+
+    const pushLiveCoord = (lat, lng, acc = 15, spd = 0) => {
+      lastPos = { lat, lng };
+      const existing = liveSource.getFeatures().find(f => f.get("isSelf"));
+      const target3857 = ol.proj.fromLonLat([lng, lat]);
+      if (existing) {
+        existing.getGeometry().setCoordinates(target3857);
+      } else {
+        const f = new ol.Feature({ geometry: new ol.geom.Point(target3857) });
+        f.setProperties({ isSelf: true, label: s.hoTen || "Vị trí của bạn" });
+        liveSource.addFeature(f);
+      }
+      api("POST", "/api/gis/live-location", {
+        lat, lng, accuracy: acc, speed: spd,
+        maLT: modeSel.value === "ITINERARY" && ltSel.value.startsWith("LT:") ? ltSel.value.slice(3) : ""
+      }).catch(() => {});
+    };
+
+    const pollLiveLocations = async () => {
+      if (isGuest) return;
+      try {
+        const rows = await api("GET", "/api/gis/live-locations");
+        const selfId = s.isKH ? `KH:${s.maKH}` : (s.maNV ? `NV:${s.maNV}` : "");
+        const seen = new Set();
+        (rows || []).forEach(r => {
+          if (r.MaPhien === selfId) return;
+          const lat = Number(r.ViDo), lng = Number(r.KinhDo);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          seen.add(r.MaPhien);
+          let f = animMap.get(r.MaPhien);
+          const dst = ol.proj.fromLonLat([lng, lat]);
+          if (!f) {
+            f = new ol.Feature({ geometry: new ol.geom.Point(dst) });
+            f.setProperties({ isSelf: false, label: r.HoTen || r.MaPhien });
+            animMap.set(r.MaPhien, f);
+            liveSource.addFeature(f);
+          } else {
+            f.getGeometry().setCoordinates(dst);
+          }
+        });
+        for (const [k, f] of animMap.entries()) {
+          if (!seen.has(k)) { liveSource.removeFeature(f); animMap.delete(k); }
+        }
+      } catch {}
+    };
+
+    document.getElementById("olBtnGps").onclick = () => {
+      gpsActive = !gpsActive;
+      document.getElementById("olBtnGps").classList.toggle("btn-amber", gpsActive);
+      if (!gpsActive) {
+        if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
+        return;
+      }
+      if (navigator.geolocation) {
+        gpsWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            pushLiveCoord(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15, (pos.coords.speed || 0) * 3.6);
+            zoomToCoords(pos.coords.latitude, pos.coords.longitude, 15.2);
+          },
+          () => {
+            pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 25, 0);
+            zoomToCoords(NT_CENTER[0], NT_CENTER[1], 14.5);
+          },
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
+        );
+      } else {
+        pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 25, 0);
+      }
+    };
+    if (!isGuest) {
+      pollLiveLocations();
+      livePollTimer = setInterval(pollLiveLocations, 10000);
+    }
+
+    window._dktMapCleanup = () => {
+      if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
+      if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
+      try { map.setTarget(null); } catch {}
+      state.currentMap = null;
+    };
+
+    await loadCurrentMode(true);
   };
 
-  // --------------------------------------------------------------------------
-  // INTERACTIVE MAP COORDINATE PICKER MODAL
-  // --------------------------------------------------------------------------
-  window.openMapPickerModal = async function openMapPickerModal({ lat, lng, wkt, title = "Chọn tọa độ trên Bản đồ GIS Nha Trang", onPick }) {
-    const layersData = await loadGisLayers(false);
+  // ==========================================================================
+  // OPENLAYERS MAP COORDINATE PICKER MODAL
+  // ==========================================================================
+  window.openMapPickerModal = async function openMapPickerModal({ lat, lng, wkt, title = "Chọn tọa độ trên OpenLayers GIS Nha Trang", subtitle = "Click lên bản đồ hoặc kéo điểm để chọn đúng vị trí", onPick }) {
     const fromWkt = (wkt && typeof window.parseWktPoint === "function") ? window.parseWktPoint(wkt) : null;
-    let curLat = Number(lat ?? fromWkt?.lat) || NT_CENTER[0];
-    let curLng = Number(lng ?? fromWkt?.lng) || NT_CENTER[1];
-    if (curLat < 11.5 || curLat > 12.6) curLat = NT_CENTER[0];
-    if (curLng < 108.8 || curLng > 109.6) curLng = NT_CENTER[1];
-    let detected = await queryLocate(curLat, curLng, layersData);
-    const curWktStr = formatWktPoint(curLng, curLat);
+    let curLat = Number.isFinite(Number(lat)) && Number(lat) !== 0 ? Number(lat) : (fromWkt ? fromWkt.lat : NT_CENTER[0]);
+    let curLng = Number.isFinite(Number(lng)) && Number(lng) !== 0 ? Number(lng) : (fromWkt ? fromWkt.lng : NT_CENTER[1]);
+    const layers = await loadGisLayers(false);
 
     showModal({
       title,
       large: true,
       bodyHtml: `
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
-          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
-            <span class="badge badge-blue tabular" id="pickWgsBadge">${curLat.toFixed(4)}°N, ${curLng.toFixed(4)}°E</span>
-            <span class="badge badge-teal tabular" id="pickWktBadge" style="font-family:monospace">${esc(curWktStr)}</span>
-            <span class="badge badge-gray tabular" id="pickUtmBadge">UTM 49N: ${detected.utm.easting}E, ${detected.utm.northing}N</span>
-            <span class="badge badge-orange" id="pickWardBadge">${detected.tenXP ? esc(detected.tenXP) + " (" + esc(detected.maXP) + ")" : "Chưa xác định phường"}</span>
-          </div>
-          <select id="pickBaseLayer" style="padding:5px 8px;border:1px solid var(--border-strong);border-radius:6px;font-size:12px">
-            <option value="google">Google Maps (VN)</option>
-            <option value="googleSat">Vệ tinh Hybrid</option>
-            <option value="offline">Bản đồ Offline</option>
-          </select>
-        </div>
-        <div id="pickerLeafletMap" style="width:100%;height:420px;border-radius:10px;border:1px solid var(--border-strong)"></div>
-        <div style="font-size:11.5px;color:var(--text-subtle);margin-top:8px">
-          Nhấn trực tiếp lên bản đồ hoặc kéo thả ghim để chọn tọa độ chính xác. Hệ thống tự tạo chuỗi <b>POINT(KinhDo ViDo)</b> và nhận diện Xã/Phường (MaXP).
+        <p style="margin:0 0 8px;color:var(--text-muted);font-size:12.5px">${esc(subtitle)}</p>
+        <div id="pickerOlMap" style="height:370px;border-radius:10px;border:1px solid var(--border);overflow:hidden;margin-bottom:10px"></div>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1.6fr">
+          <div class="field"><label>Vĩ độ (ViDo *)</label><input id="pickLat" type="number" step="0.000001" value="${curLat.toFixed(6)}" /></div>
+          <div class="field"><label>Kinh độ (KinhDo *)</label><input id="pickLng" type="number" step="0.000001" value="${curLng.toFixed(6)}" /></div>
+          <div class="field"><label>Chuẩn WKT &amp; Xã/Phường</label><input id="pickWktInfo" readonly /></div>
         </div>`,
       footHtml: `
-        <button class="btn btn-teal" id="pickConfirmBtn">${ico("check", 15)} Xác nhận tọa độ</button>
-        <button class="btn btn-outline" onclick="closeModal()">Hủy</button>`
+        <button type="button" class="btn btn-primary" id="pickSaveBtn">${ico("check", 14)} Xác nhận tọa độ</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal()">Hủy</button>`
     });
 
-    const pickerMap = L.map("pickerLeafletMap").setView([curLat, curLng], 14);
-    state.modalMap = pickerMap;
+    const ol = window.ol;
+    const pinFeat = new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat([curLng, curLat])) });
+    const pSource = new ol.source.Vector({ features: [pinFeat] });
+    const pMap = new ol.Map({
+      target: "pickerOlMap",
+      layers: [
+        createOlTileLayer("offline"),
+        new ol.layer.Vector({
+          source: pSource,
+          style: new ol.style.Style({
+            image: new ol.style.Circle({
+              radius: 10,
+              fill: new ol.style.Fill({ color: "#E11D48" }),
+              stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.5 })
+            })
+          })
+        })
+      ],
+      view: new ol.View({ center: ol.proj.fromLonLat([curLng, curLat]), zoom: 14.2 })
+    });
+    state.modalMap = { remove: () => { try { pMap.setTarget(null); } catch {} } };
 
-    const baseLayers = createBaseLayers();
-    let activeKey = navigator.onLine === false ? "offline" : "google";
-    const selBase = document.getElementById("pickBaseLayer");
-    selBase.value = activeKey;
-    let curTile = baseLayers[activeKey].addTo(pickerMap);
-    let errCnt = 0;
-
-    const switchBase = (k) => {
-      const next = baseLayers[k] ? k : "offline";
-      if (curTile) pickerMap.removeLayer(curTile);
-      activeKey = next;
-      selBase.value = next;
-      errCnt = 0;
-      curTile = baseLayers[next].addTo(pickerMap);
+    const updateReadout = (la, ln) => {
+      curLat = la; curLng = ln;
+      document.getElementById("pickLat").value = la.toFixed(6);
+      document.getElementById("pickLng").value = ln.toFixed(6);
+      const ward = findWardAt(la, ln, layers.wards);
+      const wktOut = formatWktPoint(ln, la);
+      document.getElementById("pickWktInfo").value = `${wktOut} • ${ward ? ward.TenXP : "Nha Trang"}`;
     };
-    Object.entries(baseLayers).forEach(([k, l]) => {
-      if (k === "offline") return;
-      l.on("tileerror", () => {
-        if (activeKey === k && ++errCnt >= 3) switchBase("offline");
-      });
-    });
-    selBase.onchange = (e) => switchBase(e.target.value);
+    updateReadout(curLat, curLng);
 
-    // Draw 11 ward polygons subtly
-    layersData.wards.forEach(w => {
-      if (w.ring.length < 3) return;
-      L.polygon(w.ring, {
-        color: "#0B2545",
-        weight: 1.2,
-        opacity: 0.55,
-        fillColor: "#38BDF8",
-        fillOpacity: 0.12
-      }).bindTooltip(esc(w.TenXP)).addTo(pickerMap);
+    pMap.on("singleclick", (evt) => {
+      const [ln, la] = ol.proj.toLonLat(evt.coordinate);
+      pinFeat.getGeometry().setCoordinates(evt.coordinate);
+      updateReadout(la, ln);
     });
 
-    const marker = L.marker([curLat, curLng], { draggable: true }).addTo(pickerMap);
-
-    const updatePickPosition = async (newLat, newLng) => {
-      curLat = Number(newLat.toFixed(5));
-      curLng = Number(newLng.toFixed(5));
-      marker.setLatLng([curLat, curLng]);
-      document.getElementById("pickWgsBadge").textContent = `${curLat.toFixed(4)}°N, ${curLng.toFixed(4)}°E`;
-      const wktEl = document.getElementById("pickWktBadge");
-      if (wktEl) wktEl.textContent = formatWktPoint(curLng, curLat);
-      detected = await queryLocate(curLat, curLng, layersData);
-      document.getElementById("pickUtmBadge").textContent = `UTM 49N: ${detected.utm.easting}E, ${detected.utm.northing}N`;
-      document.getElementById("pickWardBadge").textContent = detected.tenXP ? `${detected.tenXP} (${detected.maXP})` : "Ngoài 11 Xã/Phường";
-    };
-
-    pickerMap.on("click", (ev) => updatePickPosition(ev.latlng.lat, ev.latlng.lng));
-    marker.on("dragend", () => {
-      const pos = marker.getLatLng();
-      updatePickPosition(pos.lat, pos.lng);
-    });
-
-    setTimeout(() => pickerMap.invalidateSize(), 120);
-
-    document.getElementById("pickConfirmBtn").onclick = () => {
-      const latOut = Number(curLat.toFixed(4));
-      const lngOut = Number(curLng.toFixed(4));
-      const res = {
-        lat: latOut,
-        lng: lngOut,
-        lon: lngOut,
-        wkt: formatWktPoint(lngOut, latOut),
-        maXP: detected?.maXP || "",
-        tenXP: detected?.tenXP || ""
+    ["pickLat", "pickLng"].forEach(id => {
+      document.getElementById(id).onchange = () => {
+        const la = Number(document.getElementById("pickLat").value);
+        const ln = Number(document.getElementById("pickLng").value);
+        if (Number.isFinite(la) && Number.isFinite(ln)) {
+          const coord = ol.proj.fromLonLat([ln, la]);
+          pinFeat.getGeometry().setCoordinates(coord);
+          pMap.getView().animate({ center: coord, duration: 250 });
+          updateReadout(la, ln);
+        }
       };
+    });
+
+    document.getElementById("pickSaveBtn").onclick = async () => {
+      if (typeof onPick === "function") await onPick({ lat: curLat, lng: curLng, wkt: formatWktPoint(curLng, curLat) });
       closeModal();
-      if (typeof onPick === "function") onPick(res);
     };
   };
 })();

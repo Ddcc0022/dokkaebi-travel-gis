@@ -7,7 +7,8 @@
 // Chỉ khi bấm "Lưu lịch trình" mới ghi dữ liệu vào CSDL.
 // ============================================================================
 registerView("itineraries", async (arg = null) => {
-  await refreshLookups();
+  if (!state.lookups) await refreshLookups();
+  else refreshLookups().catch(() => {});
   const lu = state.lookups || { khachHang: [], nhanVien: [], diemDen: [], dvDiKem: [], loaiDVDK: [] };
   let curMa = "";
   let isNew = false;
@@ -618,27 +619,31 @@ registerView("itineraries", async (arg = null) => {
         showToast("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải là số nguyên > 0!", "err");
         return;
       }
-      if (!isNew && curMa && !dirty) {
+      const prevSnapshot = { MaDVDK: st.MaDVDK || null, SoLuongDVDK: st.SoLuongDVDK ?? null };
+      st.MaDVDK = maDV || null;
+      st.SoLuongDVDK = qty;
+      Object.assign(st, sanitizeStopV9(st));
+      const persistDirect = Boolean(!isNew && curMa && !dirty);
+      if (!persistDirect) setDirty(true);
+      renderDraftTables();
+      const dvObj = maDV ? dvMap.get(maDV) : null;
+
+      if (persistDirect) {
+        showToast(maDV ? `Đã đăng ký [${dvObj?.TenDVDK || maDV}] ×${qty} — tổng chi phí đã cập nhật.` : `Đã hủy dịch vụ đi kèm khỏi chặng ${maDD}.`, "ok");
         try {
           await api("POST", `/api/itineraries/${encodeURIComponent(curMa)}/book-service`, {
             maDDDV: maDD, MaDDDV: maDD, maDVDK: maDV || null, MaDVDK: maDV || null, soLuongDVDK: qty, SoLuongDVDK: qty
           });
-          await renderDetail(curMa);
-          const dvObj = maDV ? dvMap.get(maDV) : null;
-          showToast(maDV ? `Đã đăng ký [${dvObj?.TenDVDK || maDV}] ×${qty} vào chặng ${maDD} (đã lưu CSDL).` : `Đã hủy dịch vụ đi kèm khỏi chặng ${maDD}.`, "ok");
-          return;
         } catch (err) {
+          st.MaDVDK = prevSnapshot.MaDVDK;
+          st.SoLuongDVDK = prevSnapshot.SoLuongDVDK;
+          Object.assign(st, sanitizeStopV9(st));
+          renderDraftTables();
           showToast(err.message, "err");
-          return;
         }
+        return;
       }
-      st.MaDVDK = maDV || null;
-      st.SoLuongDVDK = qty;
-      Object.assign(st, sanitizeStopV9(st));
-      setDirty(true);
-      renderDraftTables();
-      const dvObj = maDV ? dvMap.get(maDV) : null;
-      showToast(maDV ? `Đã đăng ký [${dvObj?.TenDVDK || maDV}] ×${qty} cho chặng ${maDD} trên bản nháp (bấm Lưu lịch trình để ghi CSDL).` : `Đã hủy dịch vụ đi kèm trên bản nháp.`, "ok");
+      showToast(maDV ? `Đã đăng ký [${dvObj?.TenDVDK || maDV}] ×${qty} (bấm Lưu lịch trình để ghi CSDL).` : `Đã hủy dịch vụ đi kèm trên bản nháp.`, "ok");
     };
 
     if (tab2StopSel) tab2StopSel.onchange = () => { syncTab2ServiceSelect(); renderTab2Rows(); };
@@ -1014,19 +1019,17 @@ registerView("itineraries", async (arg = null) => {
       itinerary: collectHeader(),
       getStops: () => draftStops,
       computeSameWard: () => computeSameWardSuggestions(draftStops),
-      onApplyBook: async ({ maDDDV, maDVDK, soLuongDVDK, savedServer }) => {
+      onApplyBook: ({ maDDDV, maDVDK, soLuongDVDK, savedServer }) => {
         const st = draftStops.find(x => x.MaDDDV === maDDDV);
         if (st) {
           st.MaDVDK = maDVDK || null;
           st.SoLuongDVDK = maDVDK ? Math.max(1, Number(soLuongDVDK || 1)) : null;
           Object.assign(st, sanitizeStopV9(st));
         }
-        if (savedServer && !isNew && curMa) {
-          await renderDetail(curMa);
-        } else {
+        if (!savedServer && (!curMa || isNew || dirty)) {
           setDirty(true);
-          renderDraftTables();
         }
+        renderDraftTables();
       },
       onPrintCostEstimate: () => openPrintReport("cost_estimate", curMa || "Bản nháp", {}, buildDraftPrintPayload("cost_estimate"))
     };
@@ -1192,6 +1195,7 @@ async function openServiceSuggestionModal(maLT, onUpdated = null, draftCtx = nul
         <div class="field"><label>Số lượng dịch vụ *</label><input id="sdQty" type="number" min="1" value="1" /></div>
       </div>
       <div id="sdBookedBanner" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:8px;background:var(--teal-50);border:1px solid #99F6E4;font-size:12px;margin-bottom:8px"></div>
+      <div id="sdCostSummary" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:8px;background:#EFF6FF;border:1px solid #BFDBFE;font-size:12px;margin-bottom:8px"></div>
       <div id="sdWards" style="font-size:12px;font-weight:700;color:var(--azure-700);margin-bottom:8px"></div>
       <div class="table-wrap" style="max-height:260px;margin-bottom:10px">
         <table class="data-table">
@@ -1224,55 +1228,90 @@ async function openServiceSuggestionModal(maLT, onUpdated = null, draftCtx = nul
       return;
     }
 
-    const savedId = draftCtx ? draftCtx.maLT : document.getElementById("sdLT").value;
-    const payload = {
-      maDDDV,
-      MaDDDV: maDDDV,
-      maDVDK: maDVDK || null,
-      MaDVDK: maDVDK || null,
-      soLuongDVDK: qty,
-      SoLuongDVDK: qty
-    };
-
-    let savedServer = false;
-    if (savedId) {
-      try {
-        await api("POST", `/api/itineraries/${encodeURIComponent(savedId)}/book-service`, payload);
-        savedServer = true;
-      } catch (err) {
-        if (String(err.message || "").includes("404") || String(err.message || "").includes("Không tìm thấy")) {
-          await api("POST", `/api/itineraries/${encodeURIComponent(savedId)}/services/book`, payload);
-          savedServer = true;
-        } else {
-          throw err;
-        }
-      }
-    }
-
     const tgt = currentStops.find(s => s.MaDDDV === maDDDV);
-    if (tgt) {
-      tgt.MaDVDK = maDVDK || null;
-      tgt.SoLuongDVDK = qty;
-    }
-    if (draftCtx && typeof draftCtx.onApplyBook === "function") {
-      await draftCtx.onApplyBook({ maDDDV, maDVDK: maDVDK || null, soLuongDVDK: qty, savedServer });
-    } else if (onUpdated) {
-      await onUpdated();
-    }
+    const prevState = tgt ? {
+      MaDVDK: tgt.MaDVDK || null,
+      SoLuongDVDK: tgt.SoLuongDVDK ?? null,
+      TenDVDK: tgt.TenDVDK || "",
+      DonGiaDVDK: tgt.DonGiaDVDK ?? 0,
+      ThanhTienDVDK: tgt.ThanhTienDVDK ?? 0,
+      TongThanhTien: tgt.TongThanhTien ?? 0
+    } : null;
 
     const dvObj = maDVDK ? dvMap.get(maDVDK) : null;
+    if (tgt) {
+      const unitDv = dvObj ? Number(dvObj.ChiPhi || 0) : 0;
+      const ticketAmt = Number(tgt.ThanhTienVe ?? (Math.max(1, Number(tgt.SoLuongVeDDDV || 1)) * Number(tgt.GiaVe ?? ddMap.get(tgt.MaDDDV)?.GiaVe ?? 0)));
+      tgt.MaDVDK = maDVDK || null;
+      tgt.SoLuongDVDK = qty;
+      tgt.TenDVDK = dvObj ? dvObj.TenDVDK : "";
+      tgt.DonGiaDVDK = unitDv;
+      tgt.ThanhTienDVDK = maDVDK && qty ? Math.round(qty * unitDv) : 0;
+      tgt.TongThanhTien = ticketAmt + tgt.ThanhTienDVDK;
+    }
+
+    const savedId = draftCtx ? draftCtx.maLT : document.getElementById("sdLT").value;
+    if (draftCtx && typeof draftCtx.onApplyBook === "function") {
+      draftCtx.onApplyBook({ maDDDV, maDVDK: maDVDK || null, soLuongDVDK: qty, savedServer: Boolean(savedId) });
+    }
+    const stopSel = document.getElementById("sdStop");
+    if (stopSel) {
+      const prevSel = stopSel.value;
+      stopSel.innerHTML = currentStops.map(s => `<option value="${esc(s.MaDDDV)}">${esc(s.TenDDDV || ddMap.get(s.MaDDDV)?.TenDDDV || s.MaDDDV)} (${esc(s.TenXP || ddMap.get(s.MaDDDV)?.TenXP || s.MaXP || "")})${s.MaDVDK ? ` • Đã đặt ×${s.SoLuongDVDK || 1}` : ""}</option>`).join("");
+      stopSel.value = prevSel;
+    }
+    renderSuggestionsTable();
+
     showToast(
       maDVDK
-        ? (savedServer
-            ? `Đã đặt [${dvObj?.TenDVDK || maDVDK}] ×${qty} cho chặng ${maDDDV} (đã lưu CSDL).`
-            : `Đã gắn [${dvObj?.TenDVDK || maDVDK}] ×${qty} vào bản nháp (bấm Lưu lịch trình để ghi CSDL).`)
+        ? `Đã đăng ký [${dvObj?.TenDVDK || maDVDK}] ×${qty} — tổng chi phí đã cập nhật ngay!`
         : `Đã hủy dịch vụ đi kèm cho chặng ${maDDDV}.`,
       "ok"
     );
-    await refreshSuggestions();
+
+    if (savedId) {
+      const payload = { maDDDV, MaDDDV: maDDDV, maDVDK: maDVDK || null, MaDVDK: maDVDK || null, soLuongDVDK: qty, SoLuongDVDK: qty };
+      try {
+        try {
+          await api("POST", `/api/itineraries/${encodeURIComponent(savedId)}/book-service`, payload);
+        } catch (err) {
+          if (String(err.message || "").includes("404") || String(err.message || "").includes("Không tìm thấy")) {
+            await api("POST", `/api/itineraries/${encodeURIComponent(savedId)}/services/book`, payload);
+          } else {
+            throw err;
+          }
+        }
+        if (!draftCtx && onUpdated) await onUpdated();
+      } catch (err) {
+        if (tgt && prevState) Object.assign(tgt, prevState);
+        if (draftCtx && typeof draftCtx.onApplyBook === "function") {
+          draftCtx.onApplyBook({ maDDDV, maDVDK: prevState?.MaDVDK || null, soLuongDVDK: prevState?.SoLuongDVDK ?? null, savedServer: false });
+        }
+        renderSuggestionsTable();
+        showToast(err.message, "err");
+      }
+    } else if (onUpdated && !draftCtx) {
+      await onUpdated();
+    }
   };
 
   const renderBookedBanner = () => {
+    const costEl = document.getElementById("sdCostSummary");
+    if (costEl) {
+      let sumVe = 0;
+      let sumDv = 0;
+      for (const s of currentStops) {
+        const d = ddMap.get(s.MaDDDV) || {};
+        const vAmt = Number(s.ThanhTienVe ?? (Math.max(1, Number(s.SoLuongVeDDDV || 1)) * Number(s.GiaVe ?? d.GiaVe ?? 0)));
+        const dvObj = s.MaDVDK ? (dvMap.get(s.MaDVDK) || {}) : null;
+        const dAmt = s.MaDVDK ? Number(s.ThanhTienDVDK ?? (Math.max(1, Number(s.SoLuongDVDK || 1)) * Number(s.DonGiaDVDK ?? dvObj?.ChiPhi ?? 0))) : 0;
+        sumVe += vAmt;
+        sumDv += dAmt;
+      }
+      costEl.innerHTML = `
+        <span>Tiền vé (${currentStops.length} chặng): <b class="tabular">${fmtMoney(sumVe)}</b> &nbsp;•&nbsp; DV đi kèm: <b class="tabular" style="color:var(--teal-600)">${fmtMoney(sumDv)}</b></span>
+        <span class="badge badge-teal tabular" style="font-size:12.5px">Tổng chi phí: ${fmtMoney(sumVe + sumDv)}</span>`;
+    }
     const banner = document.getElementById("sdBookedBanner");
     if (!banner) return;
     const stopId = document.getElementById("sdStop").value;
@@ -1350,17 +1389,9 @@ async function openServiceSuggestionModal(maLT, onUpdated = null, draftCtx = nul
     let res = null;
     if (draftCtx) {
       const stops = draftCtx.getStops();
-      try {
-        res = await api("POST", "/api/itineraries/preview/suggest-services", { stops, scope: apiScope, type });
-      } catch {
-        try {
-          res = await api("POST", "/api/itineraries/preview/service-suggestions", { stops, scope: apiScope, type });
-        } catch {
-          const fallbackList = (apiScope === "ALL" ? (state.lookups.dvDiKem || []) : draftCtx.computeSameWard())
-            .filter(dv => !type || dv.MaLoaiDVDK === type);
-          res = { suggestions: fallbackList, stops, wards: [] };
-        }
-      }
+      const baseList = (apiScope === "ALL" ? (state.lookups.dvDiKem || []) : draftCtx.computeSameWard());
+      const suggestions = baseList.filter(dv => !type || dv.MaLoaiDVDK === type);
+      res = { suggestions, stops, wards: [] };
     } else {
       const id = document.getElementById("sdLT").value;
       try {

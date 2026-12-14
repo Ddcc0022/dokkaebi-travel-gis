@@ -60,7 +60,13 @@ namespace DokkaebiApp
             _nativeDialogCallback = nativeDialogCallback;
             _onlineProxy = onlineProxy && Environment.GetEnvironmentVariable("DOKKAEBI_OFFLINE") != "1";
             _cloudBaseUrl = (Environment.GetEnvironmentVariable("DOKKAEBI_CLOUD_URL") ?? "https://dokkaebi-travel-gis.vercel.app").TrimEnd('/');
-            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
+            try
+            {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+                ServicePointManager.DefaultConnectionLimit = 32;
+                ServicePointManager.Expect100Continue = false;
+            }
+            catch { }
             Port = FindFreePort();
         }
 
@@ -612,6 +618,26 @@ namespace DokkaebiApp
             {
                 var pts = ExtractMeasurePoints(q, body);
                 return _svc.GisMeasure(pts);
+            }
+            if (path == "/api/gis/route" && (method == "GET" || method == "POST"))
+            {
+                double fromLat, fromLng, toLat, toLng;
+                TryParseDbl(q["fromLat"] ?? Str(body, "fromLat"), out fromLat);
+                TryParseDbl(q["fromLng"] ?? Str(body, "fromLng"), out fromLng);
+                TryParseDbl(q["toLat"] ?? Str(body, "toLat"), out toLat);
+                TryParseDbl(q["toLng"] ?? Str(body, "toLng"), out toLng);
+                if (fromLat == 0 || fromLng == 0 || toLat == 0 || toLng == 0)
+                    throw new ApiException("Vui lòng chọn điểm đi và điểm đến hợp lệ.", 400);
+                double km = Math.Round(GisEngine.HaversineKm(fromLat, fromLng, toLat, toLng) * 1.24, 2);
+                int mins = Math.Max(2, (int)Math.Round((km / 28.0) * 60.0));
+                return new Dictionary<string, object>
+                {
+                    { "km", km },
+                    { "minutes", mins },
+                    { "kind", "road" },
+                    { "streets", new List<string> { "Tuyến đường Nha Trang" } },
+                    { "pts", new List<double[]> { new[] { fromLat, fromLng }, new[] { toLat, toLng } } }
+                };
             }
             if (path == "/api/gis/save-export" && method == "POST")
             {

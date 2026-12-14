@@ -44,28 +44,38 @@ function nearestNode(lat, lng) {
   return best;
 }
 
+const SHORTEST_PATH_CACHE = new Map();
+
 export function shortestPath(lat1, lng1, lat2, lng2) {
+  const cacheKey = `${roundN(lat1, 4)},${roundN(lng1, 4)}->${roundN(lat2, 4)},${roundN(lng2, 4)}`;
+  const cached = SHORTEST_PATH_CACHE.get(cacheKey);
+  if (cached) return cached;
+  const finish = (val) => {
+    if (SHORTEST_PATH_CACHE.size > 600) SHORTEST_PATH_CACHE.clear();
+    SHORTEST_PATH_CACHE.set(cacheKey, val);
+    return val;
+  };
   const straight = haversineKm(lat1, lng1, lat2, lng2);
   if (straight < 0.03) {
-    return { km: roundN(straight, 2), pts: [[lat1, lng1], [lat2, lng2]], streets: ["Nội bộ khu vực"], kind: "road" };
+    return finish({ km: roundN(straight, 2), pts: [[lat1, lng1], [lat2, lng2]], streets: ["Nội bộ khu vực"], kind: "road" });
   }
   const s = nearestNode(lat1, lng1);
   const e = nearestNode(lat2, lng2);
   if (!s || !e || s.snapKm > 25 || e.snapKm > 25) {
-    return {
+    return finish({
       km: roundN(straight * 1.25, 2),
       pts: [[lat1, lng1], [lat2, lng2]],
       streets: ["Tuyến đường Nha Trang"],
       kind: "road",
-    };
+    });
   }
   if (s.id === e.id) {
-    return {
+    return finish({
       km: roundN(straight * 1.15, 2),
       pts: [[lat1, lng1], [lat2, lng2]],
       streets: [s.node.name],
       kind: s.node.kind === "island" ? "sea" : "road",
-    };
+    });
   }
 
   const dist = new Map();
@@ -96,7 +106,7 @@ export function shortestPath(lat1, lng1, lat2, lng2) {
   }
 
   if (!prev.has(e.id)) {
-    return { km: roundN(straight * 1.3, 2), pts: [[lat1, lng1], [lat2, lng2]], streets: ["Đường liên khu vực"], kind: "road" };
+    return finish({ km: roundN(straight * 1.3, 2), pts: [[lat1, lng1], [lat2, lng2]], streets: ["Đường liên khu vực"], kind: "road" });
   }
 
   const edges = [];
@@ -124,12 +134,12 @@ export function shortestPath(lat1, lng1, lat2, lng2) {
     }
   }
   pts.push([lat2, lng2]);
-  return {
+  return finish({
     km: roundN(km, 2),
     pts,
     streets: streets.length ? streets : ["Đường Nha Trang"],
     kind: hasCable ? "cable" : hasSea ? "sea" : "road",
-  };
+  });
 }
 
 export function kcDuong(lat1, lng1, lat2, lng2) {
@@ -152,6 +162,25 @@ export function computeCalculatedStatusAndNote(stop) {
     ghiChu += ` | DV: ${stop.TenDVDK || stop.MaDVDK} x${qtyDv}`;
   }
   return { trangThai, ghiChu };
+}
+
+export function summarizeItineraryCosts(stops, destById, partnerById) {
+  let tongVe = 0;
+  let tongDv = 0;
+  let tongTg = 0;
+  for (const raw of stops) {
+    const d = destById[raw.MaDDDV] || {};
+    const dv = raw.MaDVDK ? partnerById[raw.MaDVDK] || null : null;
+    const soVe = Math.max(1, parseInt(raw.SoLuongVeDDDV, 10) || 1);
+    const giaVe = toNum(d.GiaVe, 0);
+    tongVe += roundN(soVe * giaVe, 0);
+    if (dv) {
+      const qtyDv = Math.max(1, parseInt(raw.SoLuongDVDK, 10) || 1);
+      tongDv += roundN(qtyDv * toNum(dv.ChiPhi, 0), 0);
+    }
+    tongTg += toNum(d.ThoiLuongThamQuan, 60);
+  }
+  return { tongVe, tongDv, tongTg, count: stops.length };
 }
 
 export function enrichItineraryStops(stops, destById, partnerById) {

@@ -914,11 +914,24 @@ export default async function handler(req, res) {
       const pts = Array.isArray(body.points) ? body.points.map((p) => (Array.isArray(p) ? p : [toNum(p.lat), toNum(p.lng ?? p.lon)])) : [];
       return sendJson(res, 200, { ok: true, data: gisMeasure(pts) });
     }
+    if (path === "/api/gis/route" && (method === "GET" || method === "POST")) {
+      const fromLat = toNum(qGet(q, "fromLat") || pick(body, "fromLat"), NaN);
+      const fromLng = toNum(qGet(q, "fromLng") || pick(body, "fromLng"), NaN);
+      const toLat = toNum(qGet(q, "toLat") || pick(body, "toLat"), NaN);
+      const toLng = toNum(qGet(q, "toLng") || pick(body, "toLng"), NaN);
+      if (![fromLat, fromLng, toLat, toLng].every(Number.isFinite)) {
+        throw new ApiError("Vui lòng chọn tọa độ điểm đi và điểm đến hợp lệ.", 400);
+      }
+      const sp = shortestPath(fromLat, fromLng, toLat, toLng);
+      const speed = sp.kind === "cable" ? 18 : sp.kind === "sea" ? 22 : 28;
+      const minutes = Math.max(2, Math.round((sp.km / speed) * 60));
+      return sendJson(res, 200, { ok: true, data: { ...sp, minutes } });
+    }
     if (path === "/api/gis/live-location" && method === "POST") {
-      return reply(200, { ok: true, data: await svc.upsertLiveLocation(db, sess, body) });
+      return sendJson(res, 200, { ok: true, data: await svc.upsertLiveLocation(db, sess, body) });
     }
     if (path === "/api/gis/live-locations" && method === "GET") {
-      return reply(200, { ok: true, data: await svc.getLiveLocations(db, sess) });
+      return sendJson(res, 200, { ok: true, data: await svc.getLiveLocations(db, sess) });
     }
     if (path === "/api/gis/export" && method === "GET") {
       const fmt = qGet(q, "format") || "geojson";

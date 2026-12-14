@@ -1539,7 +1539,7 @@ table.data-table tbody tr.selected {
 .dir-leg.active .dir-more-hint { display: none; }
 
 .map-detail-box {
-  white-space: pre-wrap;
+  white-space: normal;
   font-family: inherit;
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -1762,6 +1762,303 @@ table.data-table tbody tr.selected {
   .menu-grid, .menu-grid-2 { grid-template-columns: 1fr; }
   .form-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .col-span-3 { grid-column: span 2; }
+}
+
+/* ---------------- OpenLayers WebGIS (DauQuangLoc 3-Panel + Action Bar + Tool Dock) ---------------- */
+.ol-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  background: var(--navy-900);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+.ol-search-box {
+  background: var(--surface-2);
+  padding: 10px 11px !important;
+}
+.ol-search-row {
+  display: grid;
+  grid-template-columns: 70px 1fr;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ol-search-row label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--navy-900);
+}
+.ol-search-row input,
+.ol-search-row select {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: inherit;
+  background: var(--surface);
+  color: var(--text);
+}
+.ol-search-results-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+.ol-res-table th,
+.ol-res-table td {
+  padding: 6px 6px !important;
+  font-size: 11.5px;
+}
+.ol-res-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ol-center-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.ol-canvas-wrap {
+  flex: 1;
+  min-height: 220px;
+}
+.ol-quick-controls {
+  position: absolute;
+  top: 74px;
+  left: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 20;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 2px;
+  border-radius: 4px;
+}
+.ol-quick-controls button {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 2px;
+  background: rgba(0, 60, 136, 0.72);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.ol-quick-controls button:hover {
+  background: rgba(0, 60, 136, 0.94);
+}
+.ol-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.ol-pdf-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ol-pdf-group select {
+  padding: 4px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+.ol-coord-live {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ol-tools-dock {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #F1F5F9;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.ol-tool-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ol-tool-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+.ol-tool-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--navy-900);
+  margin-bottom: 5px;
+}
+.ol-chk-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--azure-700);
+  cursor: pointer;
+}
+.ol-route-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+.ol-route-grid input,
+.ol-tool-card select,
+.ol-tool-card input[type="number"] {
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-family: inherit;
+}
+.ol-route-msg,
+.ol-measure-msg {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.ol-radio-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.ol-layer-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ol-lt-root {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--navy-900);
+}
+.ol-lt-badge {
+  background: var(--navy-900);
+  color: #fff;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.ol-lt-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ol-swatch-poly { width: 16px; height: 12px; border: 1.5px solid #0284C7; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+.ol-swatch-line { width: 16px; height: 3.5px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+.ol-swatch-dot { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(15,41,66,.25); display: inline-block; flex-shrink: 0; }
+.ol-swatch-sq { width: 11px; height: 11px; transform: rotate(45deg); border: 1px solid #fff; display: inline-block; flex-shrink: 0; }
+.ol-legend-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ol-legend-title { font-size: 11.5px; font-weight: 800; color: var(--navy-900); margin-bottom: 5px; }
+.ol-legend-grid { display: flex; flex-direction: column; gap: 4px; }
+.ol-lg-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.ol-lg-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.ol-popup {
+  position: relative;
+  background: #fff;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  padding: 10px 12px;
+  min-width: 245px;
+  max-width: 320px;
+  font-size: 12px;
+  z-index: 40;
+}
+.ol-popup-closer {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  border: none;
+  background: transparent;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.ol-pop-title { font-weight: 800; color: var(--navy-900); padding-right: 18px; margin-bottom: 2px; }
+.ol-pop-sub { font-size: 11px; color: var(--azure-700); font-weight: 700; margin-bottom: 5px; }
+.ol-pop-meta { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin-bottom: 7px; }
+.ol-pop-acts { display: flex; flex-wrap: wrap; gap: 5px; }
+.ol-tooltip {
+  position: relative;
+  background: rgba(0, 0, 0, 0.7);
+  border-radius: 4px;
+  color: #fff;
+  padding: 4px 8px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ol-tooltip-measure {
+  background: #F59E0B;
+  color: #111827;
+  border: 1px solid #B45309;
+  box-shadow: var(--shadow-sm);
+}
+.ol-tooltip-static {
+  background: #FBBF24;
+  color: #111827;
+  border: 1px solid #92400E;
 }
 
 /* ---------------- Print Area for A4 Reports ---------------- */
