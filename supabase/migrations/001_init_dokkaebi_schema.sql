@@ -173,7 +173,7 @@ DECLARE
   lat DOUBLE PRECISION;
   lon DOUBLE PRECISION;
 BEGIN
-  wkt := CASE WHEN TG_TABLE_NAME = 'DiemDenDichVu' THEN NEW."ShapeDDDV" ELSE NEW."ShapeDVDK" END;
+  wkt := COALESCE(to_jsonb(NEW)->>'ShapeDDDV', to_jsonb(NEW)->>'ShapeDVDK');
   lon := public.get_point_lon(wkt);
   lat := public.get_point_lat(wkt);
   IF lat IS NULL OR lon IS NULL OR lat < 11.5 OR lat > 12.6 OR lon < 108.8 OR lon > 109.6 THEN
