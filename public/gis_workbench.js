@@ -978,8 +978,8 @@
     };
     syncContextPickers();
 
-    // Init Leaflet Map with smooth Canvas renderer
-    const map = L.map("leafletMap", { zoomControl: true, preferCanvas: true }).setView(NT_CENTER, 13);
+    // Init Leaflet Map with smooth Canvas renderer (instant zoom prevents detached pane race)
+    const map = L.map("leafletMap", { zoomControl: true, preferCanvas: true, zoomAnimation: false, fadeAnimation: false }).setView(NT_CENTER, 13);
     state.currentMap = map;
 
     const baseLayers = createBaseLayers();
@@ -1567,7 +1567,7 @@
         const col = dir.color || "#0B2545";
         L.polyline(pts, { color: "#F59E0B", weight: 9, opacity: 0.48 }).addTo(highlightGroup);
         L.polyline(pts, { color: col, weight: 4.5, opacity: 0.98 }).addTo(highlightGroup);
-        map.fitBounds(L.latLngBounds(pts), { padding: [48, 48], maxZoom: 16 });
+        if (isMapAlive()) map.fitBounds(L.latLngBounds(pts), { animate: false, padding: [48, 48], maxZoom: 16 });
       }
     };
 
@@ -1863,13 +1863,14 @@
         focusPin(pins[i], i);
       });
 
-      if (bounds.length) map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+      if (!isMapAlive()) return;
+      if (bounds.length) map.fitBounds(bounds, { animate: false, padding: [36, 36], maxZoom: 15 });
       if (focusDestId && pins.length) {
         const fIdx = pins.findIndex(p => p.id === focusDestId);
         focusDestId = "";
         if (fIdx >= 0) {
           focusPin(pins[fIdx], fIdx);
-          map.setView([pins[fIdx].lat, pins[fIdx].lng], 16);
+          if (isMapAlive()) map.setView([pins[fIdx].lat, pins[fIdx].lng], 16, { animate: false });
         } else {
           focusPin(pins[0], 0);
         }
@@ -1880,7 +1881,7 @@
       syncRouteOverlay();
       syncPartnerOverlay();
       syncHeatOverlay();
-      setTimeout(() => map.invalidateSize(), 60);
+      setTimeout(() => { if (isMapAlive()) map.invalidateSize(); }, 60);
     };
 
     // Wire TOC Controls
