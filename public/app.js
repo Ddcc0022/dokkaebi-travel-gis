@@ -12,8 +12,51 @@ const state = {
   sidebarCollapsed: (() => {
     try { return localStorage.getItem("ntms_sidebar_collapsed") === "1"; } catch { return false; }
   })(),
-  gisLayersCache: null
+  gisLayersCache: null,
+  _swr: new Map()
 };
+
+const CLOUD_API_ORIGIN = "https://dokkaebi-travel-gis.vercel.app";
+
+function isCapacitorShell() {
+  try {
+    if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) return true;
+    if (location.protocol === "capacitor:" || location.protocol === "file:") return true;
+    if (location.hostname === "localhost" && !location.port) return true;
+  } catch {}
+  return false;
+}
+
+function getApiBase() {
+  try {
+    const custom = localStorage.getItem("dkt_api_base");
+    if (custom) return custom.replace(/\/+$/, "");
+  } catch {}
+  return isCapacitorShell() ? CLOUD_API_ORIGIN : "";
+}
+window.getApiBase = getApiBase;
+
+function getAuthToken() {
+  try { return localStorage.getItem("dkt_auth_token") || ""; } catch { return ""; }
+}
+
+function setAuthToken(tok) {
+  try {
+    if (tok) localStorage.setItem("dkt_auth_token", tok);
+    else localStorage.removeItem("dkt_auth_token");
+  } catch {}
+}
+
+function resolveApiUrl(url) {
+  if (/^https?:\/\//i.test(url)) return url;
+  const base = getApiBase();
+  return base ? `${base}${url}` : url;
+}
+
+function clearSwrCache() {
+  state._swr.clear();
+  try { sessionStorage.removeItem("dkt_lookups_swr"); } catch {}
+}
 
 const viewsRegistry = {};
 
@@ -23,6 +66,7 @@ function registerView(name, fn) {
 
 function invalidateGisCache() {
   state.gisLayersCache = null;
+  clearSwrCache();
 }
 window.invalidateGisCache = invalidateGisCache;
 
@@ -89,15 +133,40 @@ window.ico = function ico(name, size = 18) {
 // CORE HELPERS & API CLIENT
 // ============================================================================
 async function api(method, url, body) {
-  const opts = { method, headers: {} };
+  const m = String(method || "GET").toUpperCase();
+  const isRead = m === "GET";
+  if (!isRead) clearSwrCache();
+
+  const headers = {};
+  const tok = getAuthToken();
+  if (tok) headers["X-Dkt-Token"] = tok;
+
+  const opts = { method: m, headers, credentials: "include" };
   if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json; charset=utf-8";
+    headers["Content-Type"] = "application/json; charset=utf-8";
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(url, opts);
+
+  const targetUrl = resolveApiUrl(url);
+  if (isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live")) {
+    const cached = state._swr.get(url);
+    if (cached && Date.now() - cached.ts < 8000) {
+      return cached.data;
+    }
+  }
+
+  const resp = await fetch(targetUrl, opts);
   const data = await resp.json();
   if (!resp.ok || !data.ok) {
-    throw new Error(data.error || ("Lỗi HTTP " + resp.status));
+    if (resp.status === 401 && url !== "/api/login") setAuthToken("");
+    throw new Error(data.error || ("Lỗi kết nối " + resp.status));
+  }
+  const resTok = data.token || data.user?.token || data.data?.token;
+  if (resTok) setAuthToken(resTok);
+  if (url === "/api/logout") setAuthToken("");
+
+  if (isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live")) {
+    state._swr.set(url, { ts: Date.now(), data: data.data });
   }
   return data.data;
 }
@@ -380,6 +449,10 @@ function showToast(msg, type = "ok") {
 
 function showModal({ title, bodyHtml, footHtml = "", large = false }) {
   const root = document.getElementById("modalRoot");
+  if (typeof window._dktMapCleanup === "function") {
+    try { window._dktMapCleanup(); } catch {}
+    window._dktMapCleanup = null;
+  }
   root.innerHTML = `
     <div class="modal-backdrop" id="activeBackdrop">
       <div class="modal-box ${large ? "modal-lg" : ""}" role="dialog" aria-modal="true">
@@ -503,7 +576,7 @@ function buildSidebarNavGroups(s) {
         { id: "cat_LoaiDVDK", label: "Loại DV đi kèm", icon: "layers", fn: "navigate('catalog','LoaiDVDK')", match: () => state.view === "catalog" && state.viewArg === "LoaiDVDK" },
         { id: "cat_NhanVien", label: "Nhân viên", icon: "user", fn: "navigate('catalog','NhanVien')", match: () => state.view === "catalog" && state.viewArg === "NhanVien" },
         { id: "cat_LoaiNV", label: "Loại nhân viên", icon: "award", fn: "navigate('catalog','LoaiNV')", match: () => state.view === "catalog" && state.viewArg === "LoaiNV" },
-        { id: "cat_LoaiKH", label: "Loại KH (Hạng TV)", icon: "wallet", fn: "navigate('catalog','LoaiKH')", match: () => state.view === "catalog" && state.viewArg === "LoaiKH" }
+        { id: "cat_LoaiKH", label: "Hạng khách hàng", icon: "wallet", fn: "navigate('catalog','LoaiKH')", match: () => state.view === "catalog" && state.viewArg === "LoaiKH" }
       ]
     });
     groups.push({
@@ -518,8 +591,8 @@ function buildSidebarNavGroups(s) {
   groups.push({
     label: "Báo cáo & Hỗ trợ",
     items: [
-      ...(s.isAdmin || s.isNV ? [{ id: "stats", label: "Thống kê (TK01–TK06)", icon: "chart", fn: "navigate('stats')" }] : []),
-      { id: "help", label: "Hướng dẫn & GIS", icon: "help", fn: "navigate('help')" }
+      ...(s.isAdmin || s.isNV ? [{ id: "stats", label: "Trung tâm Thống kê", icon: "chart", fn: "navigate('stats')" }] : []),
+      { id: "help", label: "Hướng dẫn sử dụng", icon: "help", fn: "navigate('help')" }
     ]
   });
 
@@ -548,6 +621,10 @@ function renderShell({ title, sub = "", showBack = true, actionsHtml = "", fullB
       }).join("")}
     </div>`).join("");
 
+  if (typeof window._dktMapCleanup === "function") {
+    try { window._dktMapCleanup(); } catch {}
+    window._dktMapCleanup = null;
+  }
   root.innerHTML = `
     <div class="app-shell">
       <aside class="sidebar ${state.sidebarCollapsed ? "collapsed" : ""}" id="appSidebar">
@@ -560,16 +637,16 @@ function renderShell({ title, sub = "", showBack = true, actionsHtml = "", fullB
         </div>
         <nav class="sidebar-nav" id="sidebarNav">${navHtml}</nav>
         <div class="sidebar-footer">
-          <div class="sidebar-user-card" title="${esc(s.hoTen)} (${esc(s.role)})">
+          <div class="sidebar-user-card" title="${esc(s.hoTen)}">
             <div class="user-avatar">${esc(getInitials(s.hoTen || s.maNV || s.maKH || s.username))}</div>
             <div class="sidebar-user-meta">
-              <div class="sidebar-user-name">${esc(s.hoTen || "Khách vãng lai")}</div>
-              <div class="sidebar-user-sub">${esc(s.maNV || s.maKH || s.username || "guest")} • ${esc(s.role || "")}</div>
+              <div class="sidebar-user-name">${esc(s.hoTen || "Khách tham quan")}</div>
+              <div class="sidebar-user-sub">${esc(s.username || s.maNV || s.maKH || "guest")} • ${esc(s.role || "")}</div>
             </div>
           </div>
           <div class="sidebar-footer-actions">
+            ${!s.isGuest ? `<button class="side-act-btn" onclick="openChangePasswordModal()" title="Đổi mật khẩu">${ico("key", 14)}<span class="sidebar-footer-labels">Đổi MK</span></button>` : ""}
             <button class="side-act-btn danger" onclick="doLogout()" title="${s.isGuest ? "Đăng nhập" : "Đăng xuất"}">${ico(s.isGuest ? "login" : "logout", 14)}<span class="sidebar-footer-labels">${s.isGuest ? "Đăng nhập" : "Đăng xuất"}</span></button>
-            <button class="side-act-btn" onclick="api('POST','/api/native/quit')" title="Thoát phần mềm">${ico("power", 14)}<span class="sidebar-footer-labels">Thoát</span></button>
           </div>
         </div>
       </aside>
@@ -668,8 +745,8 @@ function renderLogin() {
 
           <div class="login-hero-stats">
             <div class="login-stat-pill"><strong>27+ Điểm</strong><span>DL &amp; Dịch vụ</span></div>
-            <div class="login-stat-pill"><strong>11 Phường</strong><span>Polygon hành chính</span></div>
-            <div class="login-stat-pill"><strong>Offline GIS</strong><span>214 Tiles cục bộ</span></div>
+            <div class="login-stat-pill"><strong>11 Phường</strong><span>Bản đồ hành chính</span></div>
+            <div class="login-stat-pill"><strong>Live GPS</strong><span>Định vị thời gian thực</span></div>
           </div>
         </div>
 
@@ -678,46 +755,33 @@ function renderLogin() {
             <h1 class="login-title">Đăng nhập hệ thống</h1>
             <div class="login-sub">Công ty TNHH Dokkaebi Travel • 37 Tô Hiến Thành, Nha Trang</div>
 
-            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);margin-bottom:6px">Chọn nhanh vai trò thử nghiệm (11 bảng ERD — không mật khẩu):</div>
-            <div class="quick-role-pills" id="quickRolePills">
-              <button type="button" class="quick-role-pill active" data-preset="NV01">
-                <strong>Quản trị viên</strong>
-                <span>NV01 • Nguyễn Văn An (LNV01)</span>
-              </button>
-              <button type="button" class="quick-role-pill" data-preset="NV02">
-                <strong>Nhân viên tư vấn</strong>
-                <span>NV02 • Trần Thị Bình (LNV02)</span>
-              </button>
-              <button type="button" class="quick-role-pill" data-preset="KH001">
-                <strong>Khách hàng</strong>
-                <span>KH001 • Park Ji-hoon</span>
-              </button>
+            <div class="field" style="margin-bottom:10px">
+              <label for="inpUser">Tên đăng nhập / SĐT / Gmail</label>
+              <input id="inpUser" value="" placeholder="Nhập tên đăng nhập, SĐT hoặc Gmail..." autocomplete="username" />
             </div>
-
             <div class="field" style="margin-bottom:8px">
-              <label for="inpUser">Mã nhân viên (MaNV) hoặc SĐT / Gmail khách hàng</label>
-              <input id="inpUser" value="NV01" placeholder="VD: NV01, NV02, KH001, jihoon.park@gmail.com hoặc 01012345001" autocomplete="off" />
-            </div>
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;font-size:11.5px;color:var(--text-subtle)">
-              <span>Mẫu KH:</span>
-              <button type="button" class="cat-pill" data-fill-id="KH001">KH001</button>
-              <button type="button" class="cat-pill" data-fill-id="jihoon.park@gmail.com">jihoon.park@gmail.com</button>
-              <button type="button" class="cat-pill" data-fill-id="01012345001">01012345001</button>
+              <label for="inpPass">Mật khẩu</label>
+              <div style="position:relative;display:flex;align-items:center">
+                <input id="inpPass" type="password" value="" placeholder="Nhập mật khẩu..." autocomplete="current-password" style="padding-right:42px;width:100%" />
+                <button type="button" id="btnTogglePwd" class="btn btn-ghost btn-xs" aria-label="Hiện mật khẩu" style="position:absolute;right:6px;padding:4px 6px">
+                  ${ico("eye", 16)}
+                </button>
+              </div>
             </div>
             <div class="login-err" id="loginErr"></div>
-            <button class="btn btn-primary btn-lg btn-block" id="btnLogin" style="margin-top:6px">
-              ${ico("login", 17)} Đăng nhập vào Studio
+            <button class="btn btn-primary btn-lg btn-block" id="btnLogin" style="margin-top:8px">
+              ${ico("login", 17)} Đăng nhập
             </button>
 
-            <div class="login-divider">hoặc trải nghiệm nhanh</div>
+            <div class="login-divider">hoặc</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:9px">
-              <button class="btn btn-teal" id="btnOpenRegister">${ico("plus", 15)} Đăng ký khách hàng</button>
-              <button class="btn btn-outline" id="btnGuestLogin">${ico("compass", 15)} Khách vãng lai</button>
+              <button class="btn btn-teal" id="btnOpenRegister">${ico("plus", 15)} Đăng ký tài khoản</button>
+              <button class="btn btn-outline" id="btnGuestLogin">${ico("compass", 15)} Khách tham quan</button>
             </div>
           </div>
 
           <div class="login-footer-row">
-            <span>MST: 0108646416 • Vận hành Offline 100%</span>
+            <span>MST: 0108646416 • Vận hành Trực tuyến</span>
             <button class="btn btn-ghost btn-sm" id="btnExitApp">${ico("power", 14)} Thoát</button>
           </div>
         </div>
@@ -725,41 +789,36 @@ function renderLogin() {
     </div>`;
 
   const inpUser = document.getElementById("inpUser");
+  const inpPass = document.getElementById("inpPass");
   const errEl = document.getElementById("loginErr");
-  const pills = document.querySelectorAll("#quickRolePills .quick-role-pill");
+  const btnTogglePwd = document.getElementById("btnTogglePwd");
 
-  pills.forEach(btn => {
-    btn.onclick = () => {
-      pills.forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
-      inpUser.value = btn.dataset.preset;
-      errEl.textContent = "";
-      inpUser.focus();
+  if (btnTogglePwd && inpPass) {
+    btnTogglePwd.onclick = () => {
+      const hidden = inpPass.type === "password";
+      inpPass.type = hidden ? "text" : "password";
+      btnTogglePwd.innerHTML = ico(hidden ? "eyeOff" : "eye", 16);
     };
-  });
-
-  document.querySelectorAll("[data-fill-id]").forEach(btn => {
-    btn.onclick = () => {
-      pills.forEach(p => p.classList.toggle("active", p.dataset.preset === "KH001"));
-      inpUser.value = btn.dataset.fillId;
-      errEl.textContent = "";
-      inpUser.focus();
-    };
-  });
+  }
 
   const submitLogin = async () => {
     errEl.textContent = "";
     const identifier = inpUser.value.trim();
-    if (!identifier) {
-      errEl.textContent = "Vui lòng nhập Mã nhân viên (MaNV) hoặc Mã KH / SĐT / Gmail khách hàng.";
-      inpUser.focus();
+    const password = inpPass ? inpPass.value : "";
+    if (!identifier || !password) {
+      errEl.textContent = "Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu.";
+      if (!identifier) inpUser.focus();
+      else if (inpPass) inpPass.focus();
       return;
     }
     try {
       invalidateGisCache();
       state.session = await api("POST", "/api/login", {
         identifier,
-        username: identifier
+        username: identifier,
+        TenDangNhap: identifier,
+        password,
+        MatKhau: password
       });
       await refreshLookups();
       await navigate("dashboard");
@@ -769,7 +828,8 @@ function renderLogin() {
   };
 
   document.getElementById("btnLogin").onclick = submitLogin;
-  inpUser.onkeydown = (ev) => { if (ev.key === "Enter") submitLogin(); };
+  inpUser.onkeydown = (ev) => { if (ev.key === "Enter") inpPass ? inpPass.focus() : submitLogin(); };
+  if (inpPass) inpPass.onkeydown = (ev) => { if (ev.key === "Enter") submitLogin(); };
   document.getElementById("btnGuestLogin").onclick = async () => {
     try {
       invalidateGisCache();
@@ -781,7 +841,7 @@ function renderLogin() {
     }
   };
   document.getElementById("btnOpenRegister").onclick = openRegisterModal;
-  document.getElementById("btnExitApp").onclick = () => api("POST", "/api/native/quit");
+  document.getElementById("btnExitApp").onclick = () => api("POST", "/api/native/quit").catch(() => {});
   if (typeof window.syncMobileLogin === "function") {
     window.syncMobileLogin();
   }
@@ -789,29 +849,74 @@ function renderLogin() {
 
 async function doLogout() {
   invalidateGisCache();
-  state.session = await api("POST", "/api/logout");
+  try {
+    state.session = await api("POST", "/api/logout");
+  } catch {
+    state.session = { loggedIn: false };
+    setAuthToken("");
+  }
   state.lookups = null;
   state.draftItinerary = null;
   await navigate("login");
 }
 
+function openChangePasswordModal() {
+  const body = showModal({
+    title: "Đổi mật khẩu tài khoản",
+    bodyHtml: `
+      <div class="form-grid" style="grid-template-columns:1fr">
+        <div class="field"><label>Mật khẩu hiện tại *</label><input id="chgOldPw" type="password" placeholder="Nhập mật khẩu đang sử dụng..." autocomplete="current-password" /></div>
+        <div class="field"><label>Mật khẩu mới *</label><input id="chgNewPw" type="password" placeholder="Tối thiểu 6 ký tự..." autocomplete="new-password" /></div>
+        <div class="field"><label>Xác nhận mật khẩu mới *</label><input id="chgNewPw2" type="password" placeholder="Nhập lại mật khẩu mới..." autocomplete="new-password" /></div>
+      </div>`,
+    footHtml: `
+      <button class="btn btn-primary" id="btnChgPwSave">${ico("check", 15)} Cập nhật mật khẩu</button>
+      <button class="btn btn-outline" onclick="closeModal()">Hủy bỏ</button>`
+  });
+  body.parentElement.querySelector("#btnChgPwSave").onclick = async () => {
+    const oldPassword = document.getElementById("chgOldPw").value;
+    const newPassword = document.getElementById("chgNewPw").value;
+    const newPassword2 = document.getElementById("chgNewPw2").value;
+    if (!oldPassword || !newPassword) {
+      showToast("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!", "err");
+      return;
+    }
+    if (newPassword.length < 6) {
+      showToast("Mật khẩu mới phải có tối thiểu 6 ký tự!", "err");
+      return;
+    }
+    if (newPassword !== newPassword2) {
+      showToast("Mật khẩu xác nhận không khớp!", "err");
+      return;
+    }
+    try {
+      const res = await api("POST", "/api/auth/change-password", { oldPassword, newPassword });
+      closeModal();
+      showToast(res.message || "Đổi mật khẩu thành công!", "ok");
+    } catch (e) {
+      showToast(e.message, "err");
+    }
+  };
+}
+window.openChangePasswordModal = openChangePasswordModal;
+
 function openRegisterModal() {
   const body = showModal({
-    title: "Đăng ký hồ sơ Khách hàng mới (KhachHang)",
+    title: "Đăng ký tài khoản Khách hàng mới",
     bodyHtml: `
       <div class="form-grid">
-        <div class="field"><label>Họ &amp; đệm (HoKH *)</label><input id="regHo" placeholder="VD: Nguyễn Văn" /></div>
-        <div class="field"><label>Tên (TenKH *)</label><input id="regTen" placeholder="VD: Minh" /></div>
-        <div class="field"><label>Ngày sinh (NgaySinh)</label><input id="regNS" type="date" value="1996-05-15" /></div>
-        <div class="field"><label>Giới tính (GioiTinh *)</label>
+        <div class="field"><label>Tên đăng nhập *</label><input id="regUser" placeholder="Chữ thường, số, ., _, -" autocomplete="username" /></div>
+        <div class="field"><label>Họ &amp; đệm *</label><input id="regHo" placeholder="VD: Nguyễn Văn" /></div>
+        <div class="field"><label>Tên *</label><input id="regTen" placeholder="VD: Minh" /></div>
+        <div class="field"><label>Ngày sinh</label><input id="regNS" type="date" value="1996-05-15" /></div>
+        <div class="field"><label>Giới tính *</label>
           <select id="regGT"><option value="Nam">Nam</option><option value="Nữ">Nữ</option><option value="Khác">Khác</option></select>
         </div>
-        <div class="field"><label>Điện thoại (SDT *)</label><input id="regSDT" placeholder="VD: 0905123456" /></div>
-        <div class="field"><label>Gmail (*)</label><input id="regGmail" type="email" placeholder="VD: khach@gmail.com" /></div>
-        <div class="field col-span-2"><label>Địa chỉ (DiaChi)</label><input id="regDC" placeholder="VD: 12 Trần Phú, TP. Nha Trang" /></div>
-      </div>
-      <div style="margin-top:10px;padding:8px 11px;border-radius:8px;background:var(--azure-50);border:1px solid #BAE6FD;font-size:12px;color:var(--azure-700)">
-        Sau khi đăng ký, bạn có thể đăng nhập ngay bằng <b>Mã KH</b>, <b>SĐT</b> hoặc <b>Gmail</b> vừa tạo (không cần mật khẩu).
+        <div class="field"><label>Điện thoại *</label><input id="regSDT" placeholder="VD: 0905123456" /></div>
+        <div class="field col-span-2"><label>Gmail *</label><input id="regGmail" type="email" placeholder="VD: khach@gmail.com" /></div>
+        <div class="field"><label>Mật khẩu *</label><input id="regPass" type="password" placeholder="Tối thiểu 6 ký tự" autocomplete="new-password" /></div>
+        <div class="field"><label>Xác nhận mật khẩu *</label><input id="regPass2" type="password" placeholder="Nhập lại mật khẩu" autocomplete="new-password" /></div>
+        <div class="field col-span-2"><label>Địa chỉ</label><input id="regDC" placeholder="VD: 12 Trần Phú, TP. Nha Trang" /></div>
       </div>`,
     footHtml: `
       <button class="btn btn-teal" id="btnRegSave">${ico("check", 15)} Hoàn tất đăng ký</button>
@@ -819,9 +924,27 @@ function openRegisterModal() {
   });
   body.parentElement.querySelector("#btnRegSave").onclick = async () => {
     try {
+      const usernameVal = document.getElementById("regUser").value.trim().toLowerCase();
+      const pw1 = document.getElementById("regPass").value;
+      const pw2 = document.getElementById("regPass2").value;
       const sdtVal = document.getElementById("regSDT").value.trim();
       const gmailVal = document.getElementById("regGmail").value.trim();
+      if (!usernameVal) {
+        showToast("Vui lòng nhập Tên đăng nhập!", "err");
+        return;
+      }
+      if (!pw1 || pw1.length < 6) {
+        showToast("Mật khẩu phải có tối thiểu 6 ký tự!", "err");
+        return;
+      }
+      if (pw1 !== pw2) {
+        showToast("Mật khẩu xác nhận không khớp!", "err");
+        return;
+      }
       const res = await api("POST", "/api/register", {
+        TenDangNhap: usernameVal,
+        MatKhau: pw1,
+        XacNhanMatKhau: pw2,
         HoKH: document.getElementById("regHo").value.trim(),
         TenKH: document.getElementById("regTen").value.trim(),
         NgaySinh: document.getElementById("regNS").value,
@@ -832,11 +955,13 @@ function openRegisterModal() {
       });
       closeModal();
       const u = document.getElementById("inpUser");
-      if (u) u.value = res.maKH || res.MaKH || gmailVal || sdtVal;
+      if (u) u.value = res.TenDangNhap || usernameVal;
+      const p = document.getElementById("inpPass");
+      if (p) p.focus();
       if (state.session && state.session.loggedIn) {
         try { await refreshLookups(); } catch {}
       }
-      showToast(res.message || `Đăng ký thành công khách hàng ${res.maKH || res.MaKH || ""}!`, "ok");
+      showToast(res.message || `Đăng ký thành công tài khoản ${usernameVal}!`, "ok");
     } catch (e) {
       showToast(e.message, "err");
     }
@@ -1014,8 +1139,8 @@ async function renderDashboard() {
         <div>
           <h2>Xin chào ${esc(s.hoTen)} — Nha Trang Maritime Studio</h2>
           <p>${s.isAdmin
-            ? "Bảng điều khiển Quản trị viên: vận hành hệ thống 11 bảng – 54 cột – 11 khóa ngoại chuẩn ERD (SPEC v9), bản đồ GIS 11 Xã/Phường, tối ưu lộ trình và thống kê TK01–TK06."
-            : "Bảng điều khiển Nhân viên tư vấn: quản lý hồ sơ du khách, tối ưu hóa lịch trình đa ngày, đặt DV đi kèm & xử lý sự cố thời gian thực."}</p>
+            ? "Bảng điều khiển Quản trị viên: vận hành hệ thống du lịch TP. Nha Trang, bản đồ GIS thời gian thực, tối ưu lộ trình và báo cáo thống kê."
+            : "Bảng điều khiển Nhân viên tư vấn: quản lý hồ sơ du khách, tối ưu hóa lịch trình đa ngày, dịch vụ đi kèm và xử lý sự cố."}</p>
         </div>
         <div class="hero-actions">
           <button class="btn btn-accent" onclick="navigate('itineraries')">${ico("route", 15)} Lập &amp; Tối ưu Lịch trình</button>
@@ -1050,11 +1175,11 @@ async function renderDashboard() {
           <div class="menu-card" style="border-top-color:#0284C7">
             <h3 class="menu-card-title">${ico("pin", 16)} QUẢN LÝ ĐIỂM ĐẾN &amp; GIS</h3>
             <div class="menu-btn-stack">
-              <button class="btn btn-primary" onclick="navigate('destinations')">${ico("edit", 15)} Quản lý Điểm đến dịch vụ (WKT Point)</button>
+              <button class="btn btn-primary" onclick="navigate('destinations')">${ico("edit", 15)} Quản lý Điểm đến dịch vụ</button>
               <button class="btn btn-blue" onclick="navigate('lookup')">${ico("search", 15)} Tìm kiếm &amp; Tra cứu điểm đến</button>
               <button class="btn btn-teal" onclick="navigate('map','DD_ALL')">${ico("map", 15)} Bản đồ không gian GIS Workbench</button>
-              <button class="btn btn-accent" onclick="openCustomerMapPicker()">${ico("compass", 15)} Bản đồ ĐĐDV trong lịch trình KH</button>
-              <button class="btn btn-outline" onclick="navigate('map','DV_ALL')">${ico("briefcase", 15)} Bản đồ Dịch vụ đi kèm (QTV)</button>
+              <button class="btn btn-accent" onclick="openCustomerMapPicker()">${ico("compass", 15)} Bản đồ điểm đến theo khách hàng</button>
+              <button class="btn btn-outline" onclick="navigate('map','DV_ALL')">${ico("briefcase", 15)} Bản đồ Dịch vụ đi kèm</button>
             </div>
           </div>
           <div class="menu-card" style="border-top-color:#0D9488">
@@ -1074,8 +1199,8 @@ async function renderDashboard() {
               <button class="btn btn-blue" onclick="navigate('catalog','NhanVien')">Nhân viên</button>
               <button class="btn btn-outline" onclick="navigate('catalog','LoaiDVDK')">Loại DV đi kèm</button>
               <button class="btn btn-outline" onclick="navigate('catalog','LoaiNV')">Loại nhân viên</button>
-              <button class="btn btn-blue span-2" onclick="navigate('catalog','LoaiKH')">Danh mục Loại KH (Hạng thành viên)</button>
-              <button class="btn btn-teal span-2" onclick="navigate('map','XP_ALL')">${ico("polygon", 14)} Bản đồ 11 Xã / Phường Nha Trang (QTV)</button>
+              <button class="btn btn-blue span-2" onclick="navigate('catalog','LoaiKH')">Danh mục Hạng thành viên</button>
+              <button class="btn btn-teal span-2" onclick="navigate('map','XP_ALL')">${ico("polygon", 14)} Bản đồ 11 Xã / Phường Nha Trang</button>
             </div>
           </div>
           <div class="menu-card" style="border-top-color:#F59E0B">
@@ -1089,7 +1214,7 @@ async function renderDashboard() {
           <div class="menu-card" style="border-top-color:#0284C7">
             <h3 class="menu-card-title">${ico("chart", 16)} BÁO CÁO – THỐNG KÊ &amp; IN</h3>
             <div class="menu-btn-stack">
-              <button class="btn btn-primary" onclick="navigate('stats')">${ico("chart", 15)} Trung tâm Thống kê (6 chỉ tiêu TK01–TK06)</button>
+              <button class="btn btn-primary" onclick="navigate('stats')">${ico("chart", 15)} Trung tâm Thống kê</button>
               <button class="btn btn-blue" onclick="openPrintTripPicker('itinerary')">${ico("printer", 15)} Xem / In phiếu Lịch trình chi tiết</button>
               <button class="btn btn-teal" onclick="openPrintTripPicker('cost_estimate')">${ico("printer", 15)} Phiếu dự toán chi phí vé &amp; gợi ý DV</button>
             </div>
@@ -1105,7 +1230,7 @@ async function renderDashboard() {
           <div class="menu-card" style="border-top-color:#0284C7">
             <h3 class="menu-card-title">${ico("pin", 16)} ĐIỂM ĐẾN &amp; BẢN ĐỒ GIS</h3>
             <div class="menu-btn-stack">
-              <button class="btn btn-primary" onclick="navigate('destinations')">${ico("edit", 15)} Quản lý Điểm đến dịch vụ (WKT Point)</button>
+              <button class="btn btn-primary" onclick="navigate('destinations')">${ico("edit", 15)} Quản lý Điểm đến dịch vụ</button>
               <button class="btn btn-blue" onclick="navigate('lookup')">${ico("search", 15)} Tìm kiếm &amp; Tra cứu điểm đến</button>
               <button class="btn btn-teal" onclick="navigate('map','DD_ALL')">${ico("map", 15)} Bản đồ không gian GIS Workbench</button>
               <button class="btn btn-accent" onclick="openCustomerMapPicker()">${ico("compass", 15)} Bản đồ ĐĐDV trong lịch trình khách hàng</button>
@@ -1130,7 +1255,7 @@ async function renderDashboard() {
           <div class="menu-card" style="border-top-color:#0B2545">
             <h3 class="menu-card-title">${ico("chart", 16)} BÁO CÁO – THỐNG KÊ &amp; IN</h3>
             <div class="menu-btn-stack">
-              <button class="btn btn-primary" onclick="navigate('stats')">${ico("chart", 15)} Trung tâm Thống kê (6 chỉ tiêu TK01–TK06)</button>
+              <button class="btn btn-primary" onclick="navigate('stats')">${ico("chart", 15)} Trung tâm Thống kê</button>
               <button class="btn btn-blue" onclick="openPrintTripPicker('itinerary')">${ico("printer", 15)} Xem / In phiếu Lịch trình chi tiết</button>
               <button class="btn btn-teal" onclick="openPrintTripPicker('cost_estimate')">${ico("printer", 15)} Phiếu dự toán chi phí vé &amp; gợi ý DV</button>
             </div>
@@ -1188,7 +1313,7 @@ async function renderDashboard() {
               <span>Tổng quãng đường tối ưu</span><b class="tabular" style="color:var(--teal-600)">${totalKm.toFixed(2)} km</b>
             </div>
             <div style="display:flex;justify-content:space-between;padding:8px 11px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border)">
-              <span>Tổng chi phí dự kiến (Vé + DV)</span><b class="tabular" style="color:var(--azure-700)">${fmtMoney(khTotalCost)}</b>
+              <span>Tổng chi phí dự kiến</span><b class="tabular" style="color:var(--azure-700)">${fmtMoney(khTotalCost)}</b>
             </div>
           </div>
         </div>
@@ -1258,7 +1383,7 @@ async function renderDashboard() {
           <p>Tra cứu trực quan ${k.diemDen || 27} điểm tham quan đặc sắc, ${k.xaPhuong || 11} Xã/Phường ven biển &amp; đảo, hoàn toàn sẵn sàng ngoại tuyến.</p>
         </div>
         <div class="hero-actions">
-          <button class="btn btn-teal" onclick="navigate('map','DD_ALL')">${ico("map", 15)} Mở Bản đồ GIS Mode 1</button>
+          <button class="btn btn-teal" onclick="navigate('map','DD_ALL')">${ico("map", 15)} Mở Bản đồ GIS</button>
           <button class="btn btn-accent" onclick="navigate('lookup')">${ico("search", 15)} Tra cứu Điểm đến</button>
           <button class="btn btn-outline" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.3)" onclick="openRegisterModal()">${ico("plus", 15)} Đăng ký thành viên</button>
         </div>

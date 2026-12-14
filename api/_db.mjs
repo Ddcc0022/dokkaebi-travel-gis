@@ -48,11 +48,33 @@ function friendlyPgOrSqliteError(msg) {
   return s;
 }
 
+const CACHE_TABLES = new Set([
+  "XaPhuong",
+  "LoaiDDDV",
+  "LoaiDVDK",
+  "LoaiNV",
+  "LoaiKH",
+  "DiemDenDichVu",
+  "DVDiKem",
+]);
+const CACHE_TTL_MS = 60_000;
+
 class SupabaseAdapter {
   constructor() {
     this.baseUrl = process.env.SUPABASE_URL.replace(/\/+$/, "");
     this.key = process.env.SUPABASE_SERVICE_ROLE_KEY;
     this.isCloud = true;
+    this._cache = new Map();
+  }
+
+  invalidateCache(table = null) {
+    if (!table) {
+      this._cache.clear();
+      return;
+    }
+    for (const k of this._cache.keys()) {
+      if (k.startsWith(`${table}:`)) this._cache.delete(k);
+    }
   }
 
   headers(extra = {}) {
@@ -85,8 +107,15 @@ class SupabaseAdapter {
   }
 
   async selectAll(table, orderCol = null) {
+    const cacheKey = `${table}:${orderCol || ""}`;
+    if (CACHE_TABLES.has(table)) {
+      const hit = this._cache.get(cacheKey);
+      if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.rows;
+    }
     const q = orderCol ? `${table}?select=*&order=${encodeURIComponent(orderCol)}.asc` : `${table}?select=*`;
-    return (await this.req("GET", q)) || [];
+    const rows = (await this.req("GET", q)) || [];
+    if (CACHE_TABLES.has(table)) this._cache.set(cacheKey, { ts: Date.now(), rows });
+    return rows;
   }
 
   async selectWhere(table, filters = {}, orderCol = null) {
@@ -105,17 +134,27 @@ class SupabaseAdapter {
   }
 
   async insert(table, row) {
+    this.invalidateCache(table);
     const out = await this.req("POST", table, row, { Prefer: "return=representation" });
     return Array.isArray(out) && out.length ? out[0] : row;
   }
 
+  async upsert(table, row, onConflictCol) {
+    this.invalidateCache(table);
+    const pathQ = onConflictCol ? `${table}?on_conflict=${encodeURIComponent(onConflictCol)}` : table;
+    const out = await this.req("POST", pathQ, row, { Prefer: "resolution=merge-duplicates,return=representation" });
+    return Array.isArray(out) && out.length ? out[0] : row;
+  }
+
   async updateWhere(table, filters, patch) {
+    this.invalidateCache(table);
     const parts = Object.entries(filters).map(([k, v]) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(String(v))}`);
     const out = await this.req("PATCH", `${table}?${parts.join("&")}`, patch, { Prefer: "return=representation" });
     return out || [];
   }
 
   async deleteWhere(table, filters) {
+    this.invalidateCache(table);
     const parts = Object.entries(filters).map(([k, v]) => `${encodeURIComponent(k)}=eq.${encodeURIComponent(String(v))}`);
     await this.req("DELETE", `${table}?${parts.join("&")}`, null, { Prefer: "return=minimal" });
     return true;
@@ -126,6 +165,17 @@ class LocalSqliteAdapter {
   constructor() {
     this.isCloud = false;
     this._db = null;
+    this._cache = new Map();
+  }
+
+  invalidateCache(table = null) {
+    if (!table) {
+      this._cache.clear();
+      return;
+    }
+    for (const k of this._cache.keys()) {
+      if (k.startsWith(`${table}:`)) this._cache.delete(k);
+    }
   }
 
   async db() {
@@ -138,9 +188,16 @@ class LocalSqliteAdapter {
   }
 
   async selectAll(table, orderCol = null) {
+    const cacheKey = `${table}:${orderCol || ""}`;
+    if (CACHE_TABLES.has(table)) {
+      const hit = this._cache.get(cacheKey);
+      if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.rows;
+    }
     const d = await this.db();
     const sql = orderCol ? `SELECT * FROM "${table}" ORDER BY "${orderCol}" ASC` : `SELECT * FROM "${table}"`;
-    return d.prepare(sql).all();
+    const rows = d.prepare(sql).all();
+    if (CACHE_TABLES.has(table)) this._cache.set(cacheKey, { ts: Date.now(), rows });
+    return rows;
   }
 
   async selectWhere(table, filters = {}, orderCol = null) {
@@ -165,6 +222,7 @@ class LocalSqliteAdapter {
   }
 
   async insert(table, row) {
+    this.invalidateCache(table);
     const d = await this.db();
     const keys = Object.keys(row);
     const cols = keys.map((k) => `"${k}"`).join(", ");
@@ -177,7 +235,28 @@ class LocalSqliteAdapter {
     }
   }
 
+  async upsert(table, row, onConflictCol) {
+    this.invalidateCache(table);
+    const d = await this.db();
+    const keys = Object.keys(row);
+    const cols = keys.map((k) => `"${k}"`).join(", ");
+    const qs = keys.map(() => "?").join(", ");
+    const updateCols = keys.filter((k) => k !== onConflictCol);
+    const updateSql = updateCols.length
+      ? ` DO UPDATE SET ${updateCols.map((k) => `"${k}" = excluded."${k}"`).join(", ")}`
+      : " DO NOTHING";
+    try {
+      d.prepare(`INSERT INTO "${table}" (${cols}) VALUES (${qs}) ON CONFLICT("${onConflictCol}")${updateSql}`).run(
+        ...keys.map((k) => row[k])
+      );
+      return row;
+    } catch (e) {
+      throw new ApiError(friendlyPgOrSqliteError(e.message), 400);
+    }
+  }
+
   async updateWhere(table, filters, patch) {
+    this.invalidateCache(table);
     const d = await this.db();
     const setKeys = Object.keys(patch);
     const setSql = setKeys.map((k) => `"${k}" = ?`).join(", ");
@@ -196,6 +275,7 @@ class LocalSqliteAdapter {
   }
 
   async deleteWhere(table, filters) {
+    this.invalidateCache(table);
     const d = await this.db();
     const wClauses = [];
     const vals = [];

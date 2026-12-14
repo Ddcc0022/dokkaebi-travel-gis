@@ -4,7 +4,9 @@ using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DokkaebiApp
 {
@@ -81,6 +83,12 @@ namespace DokkaebiApp
             if (!string.IsNullOrEmpty(tenLoaiNV) && tenLoaiNV.IndexOf("Quản trị", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
             return false;
+        }
+
+        private void RequireLoggedIn(string message = "Vui lòng đăng nhập để thực hiện thao tác này.")
+        {
+            if (!Session.IsLoggedIn)
+                throw new ApiException(message, 401);
         }
 
         private void RequireStaffOrAdmin()
@@ -354,61 +362,248 @@ namespace DokkaebiApp
             };
         }
 
-        public Dictionary<string, object> Login(string identifier, string ignoredPassword = "")
+        public static string HashPassword(string password, string fixedSalt = null)
+        {
+            string salt = fixedSalt;
+            if (string.IsNullOrEmpty(salt))
+            {
+                byte[] buf = new byte[8];
+                using (RandomNumberGenerator rng = RandomNumberGenerator.Create())
+                {
+                    rng.GetBytes(buf);
+                }
+                StringBuilder sb = new StringBuilder(16);
+                foreach (byte b in buf) sb.Append(b.ToString("x2"));
+                salt = sb.ToString();
+            }
+            return SqliteDb.ComputeSaltedSha256(password ?? "", salt);
+        }
+
+        public static bool VerifyPassword(string password, string storedHash)
+        {
+            if (string.IsNullOrEmpty(password) || string.IsNullOrEmpty(storedHash)) return false;
+            string[] parts = storedHash.Trim().Split(':');
+            if (parts.Length != 3 || !string.Equals(parts[0], "sha256", StringComparison.Ordinal)) return false;
+            string expected = SqliteDb.ComputeSaltedSha256(password, parts[1]);
+            return string.Equals(expected, storedHash.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeUsername(string u)
+        {
+            return (u ?? "").Trim().ToLowerInvariant();
+        }
+
+        public Dictionary<string, object> Login(string identifier, string password = "")
         {
             identifier = (identifier ?? "").Trim();
-            if (string.IsNullOrEmpty(identifier))
-                throw new ApiException("Vui lòng nhập Mã nhân viên (MaNV), Mã khách hàng (MaKH), SĐT hoặc Gmail để đăng nhập!", 400);
+            password = password ?? "";
+            if (string.IsNullOrEmpty(identifier) || string.IsNullOrEmpty(password))
+                throw new ApiException("Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu!", 400);
 
-            // 1. Match NhanVien by MaNV (case-insensitive)
-            var nv = _db.QueryOne(
-                "SELECT nv.MaNV, nv.MaLoaiNV, nv.HoNV, nv.TenNV, l.TenLoaiNV " +
-                "FROM NhanVien nv LEFT JOIN LoaiNV l ON nv.MaLoaiNV=l.MaLoaiNV " +
-                "WHERE lower(TRIM(nv.MaNV))=lower(?)", identifier);
-            if (nv != null)
+            string idLow = identifier.ToLowerInvariant();
+            var tk = _db.QueryOne("SELECT * FROM sys_TaiKhoan WHERE lower(TRIM(TenDangNhap))=? LIMIT 1", idLow);
+            Dictionary<string, object> nv = null;
+            Dictionary<string, object> kh = null;
+
+            if (tk == null)
             {
-                string maNV = Convert.ToString(nv["MaNV"] ?? "");
-                string maLoai = Convert.ToString(nv["MaLoaiNV"] ?? "");
-                string tenLoai = Convert.ToString(nv["TenLoaiNV"] ?? "");
-                bool isAdmin = IsAdminRoleRow(maLoai, tenLoai);
-
-                Session.Identifier = maNV;
-                Session.Username = maNV;
-                Session.Role = isAdmin ? "Quản trị viên" : "Nhân viên";
-                Session.Id = maNV;
-                Session.MaNV = maNV;
-                Session.MaKH = "";
-                Session.HoTen = (Convert.ToString(nv["HoNV"] ?? "") + " " + Convert.ToString(nv["TenNV"] ?? "")).Trim();
-                Session.Title = string.IsNullOrEmpty(tenLoai) ? Session.Role : tenLoai;
-                Session.MaLoai = maLoai;
-                return GetSessionInfo();
+                nv = _db.QueryOne(
+                    "SELECT nv.MaNV, nv.MaLoaiNV, nv.HoNV, nv.TenNV, l.TenLoaiNV " +
+                    "FROM NhanVien nv LEFT JOIN LoaiNV l ON nv.MaLoaiNV=l.MaLoaiNV " +
+                    "WHERE lower(TRIM(nv.MaNV))=? LIMIT 1", idLow);
+                if (nv != null)
+                    tk = _db.QueryOne("SELECT * FROM sys_TaiKhoan WHERE MaNV=? LIMIT 1", Convert.ToString(nv["MaNV"] ?? ""));
+            }
+            if (tk == null && nv == null)
+            {
+                kh = _db.QueryOne(
+                    "SELECT k.MaKH, k.MaLoaiKH, k.HoKH, k.TenKH, k.SDT, k.Gmail, l.TenLoaiKH " +
+                    "FROM KhachHang k LEFT JOIN LoaiKH l ON k.MaLoaiKH=l.MaLoaiKH " +
+                    "WHERE lower(TRIM(k.MaKH))=? OR lower(TRIM(COALESCE(k.Gmail,'')))=? OR TRIM(COALESCE(k.SDT,''))=? LIMIT 1",
+                    idLow, idLow, identifier);
+                if (kh != null)
+                    tk = _db.QueryOne("SELECT * FROM sys_TaiKhoan WHERE MaKH=? LIMIT 1", Convert.ToString(kh["MaKH"] ?? ""));
             }
 
-            // 2. Match KhachHang by MaKH, Gmail, or SDT (case-insensitive)
-            var kh = _db.QueryOne(
-                "SELECT k.MaKH, k.MaLoaiKH, k.HoKH, k.TenKH, k.SDT, k.Gmail, l.TenLoaiKH " +
-                "FROM KhachHang k LEFT JOIN LoaiKH l ON k.MaLoaiKH=l.MaLoaiKH " +
-                "WHERE lower(TRIM(k.MaKH))=lower(?) OR lower(TRIM(COALESCE(k.Gmail,'')))=lower(?) OR TRIM(COALESCE(k.SDT,''))=? LIMIT 1",
-                identifier, identifier, identifier);
-            if (kh != null)
-            {
-                string maKH = Convert.ToString(kh["MaKH"] ?? "");
-                string maLoai = Convert.ToString(kh["MaLoaiKH"] ?? "TH");
-                string tenLoai = Convert.ToString(kh["TenLoaiKH"] ?? "Khách hàng");
+            if (tk == null || !VerifyPassword(password, Convert.ToString(tk["MatKhauHash"] ?? "")))
+                throw new ApiException("Tên đăng nhập hoặc mật khẩu không chính xác!", 401);
+            if (string.Equals(Convert.ToString(tk["TrangThai"] ?? ""), "Tạm khóa", StringComparison.OrdinalIgnoreCase))
+                throw new ApiException("Tài khoản của bạn hiện đang tạm khóa!", 403);
 
-                Session.Identifier = identifier;
-                Session.Username = identifier;
-                Session.Role = "Khách hàng";
-                Session.Id = maKH;
-                Session.MaNV = "";
-                Session.MaKH = maKH;
-                Session.HoTen = (Convert.ToString(kh["HoKH"] ?? "") + " " + Convert.ToString(kh["TenKH"] ?? "")).Trim();
-                Session.Title = string.IsNullOrEmpty(tenLoai) ? "Khách hàng" : tenLoai;
-                Session.MaLoai = maLoai;
-                return GetSessionInfo();
+            string tenDN = Convert.ToString(tk["TenDangNhap"] ?? idLow);
+            try
+            {
+                _db.Execute("UPDATE sys_TaiKhoan SET LanDangNhapCuoi=datetime('now','+7 hours') WHERE TenDangNhap=?", tenDN);
+            }
+            catch { }
+
+            string tkMaNV = Convert.ToString(tk["MaNV"] ?? "");
+            string tkMaKH = Convert.ToString(tk["MaKH"] ?? "");
+
+            if (!string.IsNullOrEmpty(tkMaNV))
+            {
+                if (nv == null)
+                    nv = _db.QueryOne(
+                        "SELECT nv.MaNV, nv.MaLoaiNV, nv.HoNV, nv.TenNV, l.TenLoaiNV " +
+                        "FROM NhanVien nv LEFT JOIN LoaiNV l ON nv.MaLoaiNV=l.MaLoaiNV WHERE nv.MaNV=?", tkMaNV);
+                if (nv != null)
+                {
+                    string maNV = Convert.ToString(nv["MaNV"] ?? "");
+                    string maLoai = Convert.ToString(nv["MaLoaiNV"] ?? "");
+                    string tenLoai = Convert.ToString(nv["TenLoaiNV"] ?? "");
+                    bool isAdmin = IsAdminRoleRow(maLoai, tenLoai);
+
+                    Session.Identifier = tenDN;
+                    Session.Username = tenDN;
+                    Session.Role = isAdmin ? "Quản trị viên" : "Nhân viên";
+                    Session.Id = maNV;
+                    Session.MaNV = maNV;
+                    Session.MaKH = "";
+                    Session.HoTen = (Convert.ToString(nv["HoNV"] ?? "") + " " + Convert.ToString(nv["TenNV"] ?? "")).Trim();
+                    Session.Title = string.IsNullOrEmpty(tenLoai) ? Session.Role : tenLoai;
+                    Session.MaLoai = maLoai;
+                    return GetSessionInfo();
+                }
             }
 
-            throw new ApiException("Không tìm thấy hồ sơ nhân viên (MaNV) hoặc khách hàng (MaKH / SĐT / Gmail) tương ứng!", 401);
+            if (!string.IsNullOrEmpty(tkMaKH))
+            {
+                if (kh == null)
+                    kh = _db.QueryOne(
+                        "SELECT k.MaKH, k.MaLoaiKH, k.HoKH, k.TenKH, k.SDT, k.Gmail, l.TenLoaiKH " +
+                        "FROM KhachHang k LEFT JOIN LoaiKH l ON k.MaLoaiKH=l.MaLoaiKH WHERE k.MaKH=?", tkMaKH);
+                if (kh != null)
+                {
+                    string maKH = Convert.ToString(kh["MaKH"] ?? "");
+                    string maLoai = Convert.ToString(kh["MaLoaiKH"] ?? "TH");
+                    string tenLoai = Convert.ToString(kh["TenLoaiKH"] ?? "Khách hàng");
+
+                    Session.Identifier = tenDN;
+                    Session.Username = tenDN;
+                    Session.Role = "Khách hàng";
+                    Session.Id = maKH;
+                    Session.MaNV = "";
+                    Session.MaKH = maKH;
+                    Session.HoTen = (Convert.ToString(kh["HoKH"] ?? "") + " " + Convert.ToString(kh["TenKH"] ?? "")).Trim();
+                    Session.Title = string.IsNullOrEmpty(tenLoai) ? "Khách hàng" : tenLoai;
+                    Session.MaLoai = maLoai;
+                    return GetSessionInfo();
+                }
+            }
+
+            throw new ApiException("Tài khoản chưa liên kết hồ sơ hợp lệ!", 401);
+        }
+
+        public object ChangePassword(string oldPassword, string newPassword)
+        {
+            RequireLoggedIn();
+            if (Session.IsGuest) throw new ApiException("Khách vãng lai không thể đổi mật khẩu.", 403);
+            oldPassword = oldPassword ?? "";
+            newPassword = newPassword ?? "";
+            if (string.IsNullOrEmpty(oldPassword) || string.IsNullOrEmpty(newPassword))
+                throw new ApiException("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!", 400);
+            if (newPassword.Length < 6)
+                throw new ApiException("Mật khẩu mới phải có tối thiểu 6 ký tự!", 400);
+
+            var tk = _db.QueryOne("SELECT * FROM sys_TaiKhoan WHERE lower(TenDangNhap)=lower(?) LIMIT 1", Session.Username);
+            if (tk == null || !VerifyPassword(oldPassword, Convert.ToString(tk["MatKhauHash"] ?? "")))
+                throw new ApiException("Mật khẩu hiện tại không chính xác!", 400);
+
+            _db.Execute("UPDATE sys_TaiKhoan SET MatKhauHash=? WHERE TenDangNhap=?",
+                HashPassword(newPassword), Convert.ToString(tk["TenDangNhap"]));
+            return new Dictionary<string, object> { { "message", "Đổi mật khẩu thành công!" } };
+        }
+
+        public object ResetUserPassword(string tenDangNhap, string newPassword)
+        {
+            RequireAdmin();
+            string u = NormalizeUsername(tenDangNhap);
+            if (string.IsNullOrEmpty(u) || (newPassword ?? "").Length < 6)
+                throw new ApiException("Vui lòng nhập Tên đăng nhập và mật khẩu mới tối thiểu 6 ký tự!", 400);
+            int n = _db.Execute("UPDATE sys_TaiKhoan SET MatKhauHash=? WHERE lower(TenDangNhap)=?", HashPassword(newPassword), u);
+            if (n == 0) throw new ApiException("Không tìm thấy tài khoản [" + u + "].", 404);
+            return new Dictionary<string, object> { { "message", "Đã đặt lại mật khẩu cho tài khoản [" + u + "]." } };
+        }
+
+        public object ToggleAccountStatus(string tenDangNhap)
+        {
+            RequireAdmin();
+            string u = NormalizeUsername(tenDangNhap);
+            if (string.IsNullOrEmpty(u)) throw new ApiException("Thiếu Tên đăng nhập.", 400);
+            if (string.Equals(u, NormalizeUsername(Session.Username), StringComparison.OrdinalIgnoreCase))
+                throw new ApiException("Không thể khóa tài khoản đang đăng nhập!", 400);
+            var tk = _db.QueryOne("SELECT * FROM sys_TaiKhoan WHERE lower(TenDangNhap)=? LIMIT 1", u);
+            if (tk == null) throw new ApiException("Không tìm thấy tài khoản.", 404);
+            string cur = Convert.ToString(tk["TrangThai"] ?? "Hoạt động");
+            string next = string.Equals(cur, "Tạm khóa", StringComparison.OrdinalIgnoreCase) ? "Hoạt động" : "Tạm khóa";
+            _db.Execute("UPDATE sys_TaiKhoan SET TrangThai=? WHERE TenDangNhap=?", next, Convert.ToString(tk["TenDangNhap"]));
+            return new Dictionary<string, object>
+            {
+                { "TrangThai", next },
+                { "message", "Đã chuyển trạng thái tài khoản [" + u + "] sang " + next + "." }
+            };
+        }
+
+        public object UpsertLiveLocation(Dictionary<string, object> body)
+        {
+            RequireLoggedIn();
+            double lat = TravelAlgorithms.Dbl(body.ContainsKey("lat") ? body["lat"] : (body.ContainsKey("ViDo") ? body["ViDo"] : null), double.NaN);
+            double lng = TravelAlgorithms.Dbl(body.ContainsKey("lng") ? body["lng"] : (body.ContainsKey("lon") ? body["lon"] : (body.ContainsKey("KinhDo") ? body["KinhDo"] : null)), double.NaN);
+            if (double.IsNaN(lat) || double.IsNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180)
+                throw new ApiException("Tọa độ GPS không hợp lệ.", 400);
+
+            double acc = Math.Max(1.0, TravelAlgorithms.Dbl(body.ContainsKey("accuracy") ? body["accuracy"] : null, 15.0));
+            double spd = Math.Max(0.0, TravelAlgorithms.Dbl(body.ContainsKey("speed") ? body["speed"] : null, 0.0));
+            double hdg = TravelAlgorithms.Dbl(body.ContainsKey("heading") ? body["heading"] : null, 0.0);
+            string maLT = NStr(body, "maLT") != null ? S(body, "maLT") : (NStr(body, "MaLT") != null ? S(body, "MaLT") : null);
+            string devId = Regex.Replace(SDef(body, "deviceId", "WEB"), "[^a-zA-Z0-9_:-]", "");
+            if (devId.Length > 40) devId = devId.Substring(0, 40);
+
+            string maPhien = Session.IsKH
+                ? "KH:" + Session.MaKH
+                : (Session.IsAdmin || Session.IsNV)
+                    ? "NV:" + Session.MaNV
+                    : "GUEST:" + (string.IsNullOrEmpty(devId) ? "WEB" : devId);
+
+            string nowIso = DateTime.UtcNow.ToString("o");
+            _db.Execute(
+                "INSERT INTO sys_ViTriLive (MaPhien, TenDangNhap, HoTen, VaiTro, MaLT, ViDo, KinhDo, DoChinhXac, TocDoKmh, HuongDi, CapNhatLuc) " +
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?) " +
+                "ON CONFLICT(MaPhien) DO UPDATE SET TenDangNhap=excluded.TenDangNhap, HoTen=excluded.HoTen, VaiTro=excluded.VaiTro, " +
+                "MaLT=excluded.MaLT, ViDo=excluded.ViDo, KinhDo=excluded.KinhDo, DoChinhXac=excluded.DoChinhXac, TocDoKmh=excluded.TocDoKmh, " +
+                "HuongDi=excluded.HuongDi, CapNhatLuc=excluded.CapNhatLuc",
+                maPhien, Session.Username ?? "guest", Session.HoTen ?? "Khách tham quan", Session.Role, maLT,
+                Math.Round(lat, 6), Math.Round(lng, 6), Math.Round(acc, 1), Math.Round(spd, 1), Math.Round(hdg, 1), nowIso);
+
+            return new Dictionary<string, object>
+            {
+                { "MaPhien", maPhien },
+                { "TenDangNhap", Session.Username ?? "guest" },
+                { "HoTen", Session.HoTen ?? "" },
+                { "VaiTro", Session.Role },
+                { "MaLT", maLT },
+                { "ViDo", Math.Round(lat, 6) },
+                { "KinhDo", Math.Round(lng, 6) },
+                { "DoChinhXac", Math.Round(acc, 1) },
+                { "TocDoKmh", Math.Round(spd, 1) },
+                { "HuongDi", Math.Round(hdg, 1) },
+                { "CapNhatLuc", nowIso }
+            };
+        }
+
+        public object GetLiveLocations()
+        {
+            RequireLoggedIn();
+            var rows = _db.Query("SELECT * FROM sys_ViTriLive ORDER BY CapNhatLuc DESC");
+            if (Session.IsAdmin || Session.IsNV) return rows;
+            var filtered = new List<Dictionary<string, object>>();
+            foreach (var r in rows)
+            {
+                string mp = Convert.ToString(r["MaPhien"] ?? "");
+                if (Session.IsKH && mp == "KH:" + Session.MaKH) filtered.Add(r);
+                else if (Session.IsGuest && mp.StartsWith("GUEST:", StringComparison.Ordinal)) filtered.Add(r);
+            }
+            return filtered;
         }
 
         public Dictionary<string, object> GuestLogin()
@@ -433,6 +628,9 @@ namespace DokkaebiApp
 
         public object RegisterCustomer(Dictionary<string, object> body)
         {
+            string rawUser = NormalizeUsername(SDef(body, "TenDangNhap", S(body, "username")));
+            string matKhau = SDef(body, "MatKhau", S(body, "password"));
+            string xacNhan = SDef(body, "XacNhanMatKhau", S(body, "confirmPassword"));
             string ho = S(body, "HoKH");
             string ten = S(body, "TenKH");
             string gt = SDef(body, "GioiTinh", "Nam");
@@ -441,8 +639,17 @@ namespace DokkaebiApp
             string sdt = S(body, "SDT");
             string gmail = S(body, "Gmail");
 
+            if (!Regex.IsMatch(rawUser, "^[a-z0-9_.-]{3,32}$"))
+                throw new ApiException("Tên đăng nhập phải từ 3–32 ký tự chữ thường, số hoặc '.', '_', '-'.");
+            if (matKhau.Length < 6)
+                throw new ApiException("Mật khẩu đăng ký phải có tối thiểu 6 ký tự!");
+            if (!string.IsNullOrEmpty(xacNhan) && xacNhan != matKhau)
+                throw new ApiException("Mật khẩu xác nhận không khớp!");
+            if (TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM sys_TaiKhoan WHERE lower(TenDangNhap)=?", rawUser), 0) > 0)
+                throw new ApiException("Tên đăng nhập [" + rawUser + "] đã tồn tại trên hệ thống!");
+
             if (string.IsNullOrEmpty(ho) || string.IsNullOrEmpty(ten) || string.IsNullOrEmpty(sdt) || string.IsNullOrEmpty(gmail))
-                throw new ApiException("Vui lòng nhập đầy đủ Họ, Tên, Số điện thoại và Gmail (*)!");
+                throw new ApiException("Vui lòng nhập đầy đủ Họ, Tên, Số điện thoại và Gmail!");
             if (!ValidGenders.Contains(gt))
                 throw new ApiException("R5: Giới tính khách hàng chỉ được là 'Nam', 'Nữ' hoặc 'Khác'!");
             if (!string.IsNullOrEmpty(ns))
@@ -465,15 +672,19 @@ namespace DokkaebiApp
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 maKH, "TH", ho, ten, string.IsNullOrEmpty(ns) ? null : ns.Substring(0, 10),
                 string.IsNullOrEmpty(diaChi) ? null : diaChi, sdt, gt, gmail);
+            _db.Execute(
+                "INSERT INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?,?,?,?,?,?)",
+                rawUser, HashPassword(matKhau), "KH", null, maKH, "Hoạt động");
 
             return new Dictionary<string, object>
             {
                 { "maKH", maKH },
                 { "MaKH", maKH },
-                { "identifier", maKH },
+                { "TenDangNhap", rawUser },
+                { "identifier", rawUser },
                 { "sdt", sdt },
                 { "gmail", gmail },
-                { "message", "Đăng ký khách hàng thành công! Mã KH: " + maKH + " (đăng nhập bằng Mã KH, SĐT hoặc Gmail)." }
+                { "message", "Đăng ký tài khoản thành công! Vui lòng đăng nhập bằng tài khoản [" + rawUser + "]." }
             };
         }
 
@@ -481,6 +692,16 @@ namespace DokkaebiApp
         {
             RequireAdmin();
             string rFilter = (roleFilter ?? "").Trim();
+
+            var tkByNv = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            var tkByKh = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var tk in _db.Query("SELECT TenDangNhap, LoaiTK, MaNV, MaKH, TrangThai, LanDangNhapCuoi FROM sys_TaiKhoan"))
+            {
+                string nvId = Convert.ToString(tk["MaNV"] ?? "");
+                string khId = Convert.ToString(tk["MaKH"] ?? "");
+                if (!string.IsNullOrEmpty(nvId)) tkByNv[nvId] = tk;
+                if (!string.IsNullOrEmpty(khId)) tkByKh[khId] = tk;
+            }
 
             var staffRows = _db.Query(
                 "SELECT nv.MaNV, nv.MaLoaiNV, nv.HoNV, nv.TenNV, l.TenLoaiNV, " +
@@ -497,6 +718,9 @@ namespace DokkaebiApp
                 string hoTen = (Convert.ToString(r["HoNV"] ?? "") + " " + Convert.ToString(r["TenNV"] ?? "")).Trim();
                 string vaiTro = IsAdminRoleRow(maLoai, tenLoai) ? "Quản trị viên" : "Nhân viên";
                 int soLT = TravelAlgorithms.IntVal(r["SoLichTrinh"], 0);
+                var tk = tkByNv.ContainsKey(maNV) ? tkByNv[maNV] : null;
+                string tenDN = tk != null ? Convert.ToString(tk["TenDangNhap"] ?? maNV.ToLowerInvariant()) : maNV.ToLowerInvariant();
+                string trangThai = tk != null ? Convert.ToString(tk["TrangThai"] ?? "Hoạt động") : "Hoạt động";
 
                 if (!string.IsNullOrEmpty(rFilter) && vaiTro != rFilter && !string.Equals(maLoai, rFilter, StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -510,6 +734,8 @@ namespace DokkaebiApp
                     { "TenNV", r["TenNV"] },
                     { "HoTen", hoTen },
                     { "VaiTro", vaiTro },
+                    { "TenDangNhap", tenDN },
+                    { "TrangThai", trangThai },
                     { "SoLichTrinh", soLT }
                 };
                 staff.Add(item);
@@ -518,7 +744,9 @@ namespace DokkaebiApp
                     { "khoa", "NV:" + maNV },
                     { "loai", "NV" },
                     { "ma", maNV },
-                    { "identifier", maNV },
+                    { "identifier", tenDN },
+                    { "tenDangNhap", tenDN },
+                    { "trangThai", trangThai },
                     { "hoTen", hoTen },
                     { "vaiTro", vaiTro },
                     { "chucDanh", tenLoai },
@@ -537,6 +765,11 @@ namespace DokkaebiApp
                 EnrichCustomerRow(r);
                 string maKH = Convert.ToString(r["MaKH"] ?? "");
                 string hoTen = Convert.ToString(r["HoTen"] ?? "");
+                var tk = tkByKh.ContainsKey(maKH) ? tkByKh[maKH] : null;
+                string tenDN = tk != null ? Convert.ToString(tk["TenDangNhap"] ?? maKH.ToLowerInvariant()) : maKH.ToLowerInvariant();
+                string trangThai = tk != null ? Convert.ToString(tk["TrangThai"] ?? "Hoạt động") : "Hoạt động";
+                r["TenDangNhap"] = tenDN;
+                r["TrangThai"] = trangThai;
                 if (string.IsNullOrEmpty(rFilter) || rFilter == "Khách hàng")
                 {
                     customers.Add(r);
@@ -545,7 +778,9 @@ namespace DokkaebiApp
                         { "khoa", "KH:" + maKH },
                         { "loai", "KH" },
                         { "ma", maKH },
-                        { "identifier", maKH },
+                        { "identifier", tenDN },
+                        { "tenDangNhap", tenDN },
+                        { "trangThai", trangThai },
                         { "hoTen", hoTen },
                         { "vaiTro", "Khách hàng" },
                         { "chucDanh", r["TenLoaiKH"] },
@@ -592,9 +827,22 @@ namespace DokkaebiApp
                 throw new ApiException("Mã nhân viên [" + id + "] đã tồn tại!");
 
             if (exist == null)
+            {
                 _db.Execute("INSERT INTO NhanVien (MaNV, MaLoaiNV, HoNV, TenNV) VALUES (?,?,?,?)", id, maLoai, ho, ten);
+                string uname = NormalizeUsername(SDef(body, "TenDangNhap", id));
+                string pw = SDef(body, "MatKhau", "123456");
+                if (pw.Length < 6) pw = "123456";
+                _db.Execute(
+                    "INSERT OR IGNORE INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?,?,?,?,?,?)",
+                    uname, HashPassword(pw), "NV", id, null, "Hoạt động");
+            }
             else
+            {
                 _db.Execute("UPDATE NhanVien SET MaLoaiNV=?, HoNV=?, TenNV=? WHERE MaNV=?", maLoai, ho, ten, id);
+                string pw = S(body, "MatKhau");
+                if (!string.IsNullOrEmpty(pw) && pw.Length >= 6)
+                    _db.Execute("UPDATE sys_TaiKhoan SET MatKhauHash=? WHERE MaNV=?", HashPassword(pw), id);
+            }
 
             return new Dictionary<string, object>
             {
@@ -767,12 +1015,8 @@ namespace DokkaebiApp
                     { "content",
                         "HỆ THỐNG TỐI ƯU HÓA LỊCH TRÌNH CÁ NHÂN – DOKKAEBI TRAVEL\n" +
                         "Địa chỉ: 37 Tô Hiến Thành, P. Tân Lập, TP. Nha Trang | MST: 0108646416\n\n" +
-                        "Cơ sở dữ liệu tuân thủ chuẩn 11 bảng ERD (54 cột) + 11 khóa ngoại + hình học không gian WKT thực tế (ShapeXP POLYGON, ShapeDDDV POINT, ShapeDVDK POINT, ShapeLT LINESTRING).\n\n" +
-                        "ChiTietLichTrinh chuẩn 8 cột: (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK). TrangThai, GhiChu, GioDi, ThanhTienVe, ThanhTienDVDK, TongThanhTien được tính động trong truy vấn.\n\n" +
-                        "Đăng nhập nhanh không cần mật khẩu:\n" +
-                        "• Quản trị viên: nhập Mã NV nhóm LNV01 (vd: NV01)\n" +
-                        "• Nhân viên: nhập Mã NV nhóm LNV02–LNV04 (vd: NV02)\n" +
-                        "• Khách hàng: nhập Mã KH (vd: KH001), Số điện thoại hoặc Gmail đã đăng ký." }
+                        "Hệ thống sử dụng cơ sở dữ liệu quan hệ chuẩn hóa kết hợp bản đồ không gian GIS thực tế.\n\n" +
+                        "Người dùng đăng nhập bằng Tên đăng nhập và Mật khẩu cá nhân đã đăng ký hoặc được cấp quyền." }
                 },
                 new Dictionary<string, object>
                 {

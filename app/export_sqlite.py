@@ -245,6 +245,36 @@ CREATE INDEX IX_LichTrinh_MaKH ON LichTrinh(MaKH);
 CREATE INDEX IX_LichTrinh_MaNV ON LichTrinh(MaNV);
 CREATE INDEX IX_DiemDen_MaXP ON DiemDenDichVu(MaXP);
 CREATE INDEX IX_DVDiKem_MaXP ON DVDiKem(MaXP);
+
+-- Bang he thong van hanh: sys_TaiKhoan & sys_ViTriLive
+CREATE TABLE sys_TaiKhoan (
+    TenDangNhap TEXT PRIMARY KEY,
+    MatKhauHash TEXT NOT NULL,
+    LoaiTK TEXT NOT NULL CHECK (LoaiTK IN ('NV', 'KH')),
+    MaNV TEXT UNIQUE REFERENCES NhanVien(MaNV) ON UPDATE CASCADE ON DELETE CASCADE,
+    MaKH TEXT UNIQUE REFERENCES KhachHang(MaKH) ON UPDATE CASCADE ON DELETE CASCADE,
+    TrangThai TEXT NOT NULL DEFAULT 'Hoạt động' CHECK (TrangThai IN ('Hoạt động', 'Tạm khóa')),
+    NgayTao TEXT DEFAULT (datetime('now', '+7 hours')),
+    LanDangNhapCuoi TEXT,
+    CHECK ((LoaiTK = 'NV' AND MaNV IS NOT NULL AND MaKH IS NULL) OR (LoaiTK = 'KH' AND MaKH IS NOT NULL AND MaNV IS NULL))
+);
+CREATE INDEX IX_sys_TaiKhoan_MaNV ON sys_TaiKhoan(MaNV);
+CREATE INDEX IX_sys_TaiKhoan_MaKH ON sys_TaiKhoan(MaKH);
+
+CREATE TABLE sys_ViTriLive (
+    MaPhien TEXT PRIMARY KEY,
+    TenDangNhap TEXT NOT NULL DEFAULT '',
+    HoTen TEXT NOT NULL DEFAULT '',
+    VaiTro TEXT NOT NULL DEFAULT '',
+    MaLT TEXT REFERENCES LichTrinh(MaLT) ON UPDATE CASCADE ON DELETE SET NULL,
+    ViDo REAL NOT NULL,
+    KinhDo REAL NOT NULL,
+    DoChinhXac REAL NOT NULL DEFAULT 15,
+    TocDoKmh REAL NOT NULL DEFAULT 0,
+    HuongDi REAL NOT NULL DEFAULT 0,
+    CapNhatLuc TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+);
+CREATE INDEX IX_sys_ViTriLive_CapNhat ON sys_ViTriLive(CapNhatLuc);
 """
 
 TABLE_ORDER = [
@@ -318,8 +348,20 @@ def _expect_fail(conn, sql, label):
 
 def validate_exported_db(conn):
     conn.execute("PRAGMA foreign_keys = ON;")
-    tbls = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
-    assert len(tbls) == 11, f"Expected 11 tables, got {tbls}"
+    tbls = [
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sys_%' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    ]
+    assert len(tbls) == 11, f"Expected 11 ERD tables, got {tbls}"
+    sys_tbls = {
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sys_%' ORDER BY name"
+        ).fetchall()
+    }
+    assert {"sys_TaiKhoan", "sys_ViTriLive"}.issubset(sys_tbls), f"Missing sys tables: {sys_tbls}"
 
     total_cols = 0
     for tbl, expected_cols in TABLE_ORDER:
@@ -438,6 +480,26 @@ def main():
             conn.executemany(f"INSERT INTO {tbl} ({', '.join(cols)}) VALUES ({placeholders})", rows)
             row_counts[tbl] = len(rows)
             print(f"  [SQLite] {tbl:<18} -> {len(rows)} rows")
+
+        rs_tk = acc_db.OpenRecordset("SELECT TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai FROM sys_TaiKhoan")
+        tk_rows = []
+        while not rs_tk.EOF:
+            tk_rows.append([
+                fmt_val("TenDangNhap", rs_tk.Fields("TenDangNhap").Value, "sys_TaiKhoan"),
+                fmt_val("MatKhauHash", rs_tk.Fields("MatKhauHash").Value, "sys_TaiKhoan"),
+                fmt_val("LoaiTK", rs_tk.Fields("LoaiTK").Value, "sys_TaiKhoan"),
+                fmt_val("MaNV", rs_tk.Fields("MaNV").Value, "sys_TaiKhoan"),
+                fmt_val("MaKH", rs_tk.Fields("MaKH").Value, "sys_TaiKhoan"),
+                fmt_val("TrangThai", rs_tk.Fields("TrangThai").Value, "sys_TaiKhoan"),
+            ])
+            rs_tk.MoveNext()
+        rs_tk.Close()
+        if tk_rows:
+            conn.executemany(
+                "INSERT INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?, ?, ?, ?, ?, ?)",
+                tk_rows,
+            )
+            print(f"  [SQLite] {'sys_TaiKhoan':<18} -> {len(tk_rows)} rows")
         conn.commit()
     finally:
         conn.close()

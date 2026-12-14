@@ -7,8 +7,22 @@ Option Explicit
 
 #If VBA7 Then
 Private Declare PtrSafe Function MessageBoxW Lib "user32" (ByVal hWnd As LongPtr, ByVal lpText As LongPtr, ByVal lpCaption As LongPtr, ByVal uType As Long) As Long
+Private Declare PtrSafe Function CryptAcquireContextW Lib "advapi32.dll" (ByRef phProv As LongPtr, ByVal pszContainer As LongPtr, ByVal pszProvider As LongPtr, ByVal dwProvType As Long, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CryptReleaseContext Lib "advapi32.dll" (ByVal hProv As LongPtr, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CryptCreateHash Lib "advapi32.dll" (ByVal hProv As LongPtr, ByVal Algid As Long, ByVal hKey As LongPtr, ByVal dwFlags As Long, ByRef phHash As LongPtr) As Long
+Private Declare PtrSafe Function CryptHashData Lib "advapi32.dll" (ByVal hHash As LongPtr, ByVal pbData As LongPtr, ByVal dwDataLen As Long, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CryptGetHashParam Lib "advapi32.dll" (ByVal hHash As LongPtr, ByVal dwParam As Long, ByVal pbData As LongPtr, ByRef pdwDataLen As Long, ByVal dwFlags As Long) As Long
+Private Declare PtrSafe Function CryptDestroyHash Lib "advapi32.dll" (ByVal hHash As LongPtr) As Long
+Private Declare PtrSafe Function WideCharToMultiByte Lib "kernel32.dll" (ByVal CodePage As Long, ByVal dwFlags As Long, ByVal lpWideCharStr As LongPtr, ByVal cchWideChar As Long, ByVal lpMultiByteStr As LongPtr, ByVal cbMultiByte As Long, ByVal lpDefaultChar As LongPtr, ByVal lpUsedDefaultChar As LongPtr) As Long
 #Else
 Private Declare Function MessageBoxW Lib "user32" (ByVal hWnd As Long, ByVal lpText As Long, ByVal lpCaption As Long, ByVal uType As Long) As Long
+Private Declare Function CryptAcquireContextW Lib "advapi32.dll" (ByRef phProv As Long, ByVal pszContainer As Long, ByVal pszProvider As Long, ByVal dwProvType As Long, ByVal dwFlags As Long) As Long
+Private Declare Function CryptReleaseContext Lib "advapi32.dll" (ByVal hProv As Long, ByVal dwFlags As Long) As Long
+Private Declare Function CryptCreateHash Lib "advapi32.dll" (ByVal hProv As Long, ByVal Algid As Long, ByVal hKey As Long, ByVal dwFlags As Long, ByRef phHash As Long) As Long
+Private Declare Function CryptHashData Lib "advapi32.dll" (ByVal hHash As Long, ByVal pbData As Long, ByVal dwDataLen As Long, ByVal dwFlags As Long) As Long
+Private Declare Function CryptGetHashParam Lib "advapi32.dll" (ByVal hHash As Long, ByVal dwParam As Long, ByVal pbData As Long, ByRef pdwDataLen As Long, ByVal dwFlags As Long) As Long
+Private Declare Function CryptDestroyHash Lib "advapi32.dll" (ByVal hHash As Long) As Long
+Private Declare Function WideCharToMultiByte Lib "kernel32.dll" (ByVal CodePage As Long, ByVal dwFlags As Long, ByVal lpWideCharStr As Long, ByVal cchWideChar As Long, ByVal lpMultiByteStr As Long, ByVal cbMultiByte As Long, ByVal lpDefaultChar As Long, ByVal lpUsedDefaultChar As Long) As Long
 #End If
 
 Public Const START_LAT As Double = 12.2451
@@ -216,6 +230,84 @@ End Function
 Public Function CurUser() As String
     CurUser = Nz(TempVars("User"), "")
 End Function
+
+' ---------------- Bao mat mat khau SHA-256 (dong bo Web / Desktop / Supabase) ----------------
+Public Function HashSHA256Hex(ByVal s As String) As String
+#If VBA7 Then
+    Dim hProv As LongPtr, hHash As LongPtr
+#Else
+    Dim hProv As Long, hHash As Long
+#End If
+    Dim buf() As Byte, nBytes As Long, outBytes(0 To 31) As Byte, outLen As Long, i As Long, res As String
+    Const PROV_RSA_AES As Long = 24
+    Const CRYPT_VERIFYCONTEXT As Long = &HF0000000
+    Const CALG_SHA_256 As Long = &H800C&
+    Const HP_HASHVAL As Long = 2
+
+    If CryptAcquireContextW(hProv, 0, 0, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) = 0 Then Exit Function
+    If CryptCreateHash(hProv, CALG_SHA_256, 0, 0, hHash) <> 0 Then
+        If Len(s) > 0 Then
+            nBytes = WideCharToMultiByte(65001, 0, StrPtr(s), Len(s), 0, 0, 0, 0)
+            If nBytes > 0 Then
+                ReDim buf(0 To nBytes - 1)
+                WideCharToMultiByte 65001, 0, StrPtr(s), Len(s), VarPtr(buf(0)), nBytes, 0, 0
+                CryptHashData hHash, VarPtr(buf(0)), nBytes, 0
+            End If
+        Else
+            CryptHashData hHash, 0, 0, 0
+        End If
+        outLen = 32
+        If CryptGetHashParam(hHash, HP_HASHVAL, VarPtr(outBytes(0)), outLen, 0) <> 0 Then
+            For i = 0 To outLen - 1
+                res = res & Right$("0" & LCase$(Hex$(outBytes(i))), 2)
+            Next
+        End If
+        CryptDestroyHash hHash
+    End If
+    CryptReleaseContext hProv, 0
+    HashSHA256Hex = res
+End Function
+
+Public Function TaoSaltNgauNhien() As String
+    Randomize
+    TaoSaltNgauNhien = LCase$(Hex$(CLng(Rnd() * &H7FFFFFFF))) & LCase$(Hex$(CLng(Rnd() * &H7FFFFFFF)))
+End Function
+
+Public Function HashMatKhau(ByVal matKhau As String, Optional ByVal salt As String = "") As String
+    If salt = "" Then salt = TaoSaltNgauNhien()
+    HashMatKhau = "sha256:" & salt & ":" & HashSHA256Hex(salt & ":" & matKhau)
+End Function
+
+Public Function KiemTraMatKhau(ByVal matKhau As String, ByVal storedHash As Variant) As Boolean
+    Dim raw As String, parts() As String, actual As String
+    raw = Trim$(Nz(storedHash, ""))
+    If matKhau = "" Or raw = "" Then Exit Function
+    parts = Split(raw, ":")
+    If UBound(parts) <> 2 Then Exit Function
+    If parts(0) <> "sha256" Then Exit Function
+    actual = HashSHA256Hex(parts(1) & ":" & matKhau)
+    KiemTraMatKhau = (LCase$(actual) = LCase$(parts(2)) And actual <> "")
+End Function
+
+Public Function DoiMatKhauTK(ByVal tenDangNhap As String, ByVal matKhauCu As String, ByVal matKhauMoi As String) As String
+    Dim u As String, stored As String
+    u = LCase$(Trim$(tenDangNhap))
+    If u = "" Or matKhauCu = "" Or matKhauMoi = "" Then
+        DoiMatKhauTK = "Vui lòng nhập đầy đủ thông tin."
+        Exit Function
+    End If
+    If Len(matKhauMoi) < 6 Then
+        DoiMatKhauTK = "Mật khẩu mới phải có tối thiểu 6 ký tự."
+        Exit Function
+    End If
+    stored = Nz(DLookup("MatKhauHash", "sys_TaiKhoan", "LCase(TenDangNhap)=" & SQ(u)), "")
+    If Not KiemTraMatKhau(matKhauCu, stored) Then
+        DoiMatKhauTK = "Mật khẩu hiện tại không chính xác."
+        Exit Function
+    End If
+    CurrentDb.Execute "UPDATE sys_TaiKhoan SET MatKhauHash=" & SQ(HashMatKhau(matKhauMoi)) & " WHERE LCase(TenDangNhap)=" & SQ(u), dbFailOnError
+    DoiMatKhauTK = "OK"
+End Function
 Public Function CurRole() As String
     CurRole = Nz(TempVars("Role"), "")
 End Function
@@ -411,8 +503,8 @@ Public Function LayNoiDungTroGiup(ByVal ma As Long) As String
         Case 1
             LayNoiDungTroGiup = "HỆ THỐNG TỐI ƯU HÓA LỊCH TRÌNH CÁ NHÂN – DOKKAEBI TRAVEL" & vbCrLf & _
                 "Địa chỉ: 37 Tô Hiến Thành, P. Tân Lập, TP. Nha Trang | MST: 0108646416" & vbCrLf & vbCrLf & _
-                "Hệ thống được chuẩn hóa theo đúng 11 bảng ERD (54 cột), 11 quan hệ khóa ngoại (có Lookup ComboBox) và 15 ràng buộc toàn vẹn phi khóa R1–R15. Tọa độ không gian lưu trực tiếp bằng chuẩn WKT (POLYGON, POINT, LINESTRING). Các cột suy diễn (TrangThai, GhiChu, GioDi, ThanhTienVe, ThanhTienDVDK, TongThanhTien) được tính động hoàn toàn trong QueryDefs." & vbCrLf & vbCrLf & _
-                "Đăng nhập nhanh (không cần mật khẩu): NV01 (Quản trị viên) • NV02 / NV03 (Nhân viên) • KH001 / 01012345001 / jihoon.park@gmail.com (Khách hàng)."
+                "Hệ thống được chuẩn hóa theo mô hình cơ sở dữ liệu quan hệ kết hợp không gian GIS (POLYGON, POINT, LINESTRING) hỗ trợ quản lý điểm đến, đối tác dịch vụ đi kèm, khách hàng và tối ưu lộ trình du lịch tại TP. Nha Trang." & vbCrLf & vbCrLf & _
+                "Người dùng đăng nhập bằng Tên đăng nhập và Mật khẩu cá nhân đã được cấp hoặc tự đăng ký tài khoản khách hàng mới."
         Case 2
             LayNoiDungTroGiup = "ĐĂNG NHẬP & PHÂN QUYỀN 4 NHÓM TÁC NHÂN:" & vbCrLf & vbCrLf & _
                 "• Quản trị viên (LNV01): Quản lý hồ sơ nhân sự, sao lưu/phục hồi dữ liệu, cập nhật 7 danh mục nền tảng, quản lý điểm đến, lịch trình, xem đầy đủ 5 chế độ bản đồ GIS (Điểm đến, Lịch trình, Khách hàng, Đối tác dịch vụ & 11 Xã/Phường) và 6 chỉ tiêu thống kê." & vbCrLf & _

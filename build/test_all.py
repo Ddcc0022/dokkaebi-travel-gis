@@ -68,7 +68,13 @@ def main():
     p("  IsCompiled = True")
 
     p("=== 2. KIEM TRA 11 BANG ERD (54 COT), 11 QUAN HE FK LOOKUP & 14 QUERYDEFS ===")
-    tbls = [db.TableDefs(i).Name for i in range(db.TableDefs.Count) if not db.TableDefs(i).Name.startswith("MSys")]
+    tbls = [
+        db.TableDefs(i).Name
+        for i in range(db.TableDefs.Count)
+        if not db.TableDefs(i).Name.startswith("MSys") and not db.TableDefs(i).Name.startswith("sys_")
+    ]
+    sys_tbls = [db.TableDefs(i).Name for i in range(db.TableDefs.Count) if db.TableDefs(i).Name.startswith("sys_")]
+    assert "sys_TaiKhoan" in sys_tbls and "sys_ViTriLive" in sys_tbls, f"Thieu bang van hanh sys_*: {sys_tbls}"
     qrys = [db.QueryDefs(i).Name for i in range(db.QueryDefs.Count) if not db.QueryDefs(i).Name.startswith("~")]
     rels = [db.Relations(i).Name for i in range(db.Relations.Count) if not db.Relations(i).Name.startswith("MSys")]
     p("  So bang:", len(tbls), tbls)
@@ -176,14 +182,18 @@ def main():
     p("=== 4. KIEM TRA DANG NHAP KHONG MAT KHAU, POPUP=NO, NAVPANE & 23 FORMS/SUBFORMS ===")
     assert bool(db.Properties("StartupShowDBWindow").Value) is True, "StartupShowDBWindow phai bat True!"
     total_forms = app.CurrentProject.AllForms.Count
-    assert total_forms == 23, f"Phai co DUNG 23 Forms/Subforms, thay {total_forms}"
+    assert total_forms == 24, f"Phai co DUNG 24 Forms/Subforms, thay {total_forms}"
     p("  [Form Count OK] Tong so Forms/Subforms:", total_forms)
 
-    # Test passwordless login via NV01 (Admin)
+    # Test auth via sys_TaiKhoan + SHA-256 verification
+    assert bool(app.Eval('KiemTraMatKhau("123456", DLookup("MatKhauHash","sys_TaiKhoan","TenDangNhap=\'nv01\'"))')), "VBA SHA-256 verify nv01 failed!"
+    assert not bool(app.Eval('KiemTraMatKhau("wrongpass", DLookup("MatKhauHash","sys_TaiKhoan","TenDangNhap=\'nv01\'"))')), "VBA SHA-256 reject wrongpass failed!"
+    p("  [Auth SHA-256 VBA OK] sys_TaiKhoan & KiemTraMatKhau khop chuan SHA-256")
     app.DoCmd.OpenForm("frmDangNhap")
     f_login = app.Forms("frmDangNhap")
     assert not f_login.PopUp, "frmDangNhap phai dat PopUp=No!"
-    f_login.Controls("txtMaHoacEmail").Value = "NV01"
+    f_login.Controls("txtMaHoacEmail").Value = "nv01"
+    f_login.Controls("txtMatKhau").Value = "123456"
     f_login.ThucHienDangNhap()
     assert app.CurrentProject.AllForms("frmMenuChinh").IsLoaded, "frmMenuChinh phai mo sau khi dang nhap NV01!"
     assert not app.Forms("frmMenuChinh").PopUp, "frmMenuChinh phai dat PopUp=No!"
@@ -193,7 +203,8 @@ def main():
     # Quick check NV02 -> Nhan vien
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV02"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv02"
+    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
     app.Forms("frmDangNhap").ThucHienDangNhap()
     assert app.Eval("CurRole()") == "Nhân viên", f"NV02 phai la Nhan vien, thay {app.Eval('CurRole()')}"
     p("  [Login NV02 OK] Vai tro:", app.Eval("CurRole()"), "| Ho ten:", app.Eval("CurHoTen()"))
@@ -201,7 +212,8 @@ def main():
     # Back to NV01 Admin
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV01"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv01"
+    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
     app.Forms("frmDangNhap").ThucHienDangNhap()
 
     all_forms = [
@@ -217,7 +229,7 @@ def main():
         p("  [Form OK]", fn, "PopUp=No -> Caption:", app.Forms(fn).Caption)
         app.DoCmd.Close(2, fn, 2)
 
-    for fn, arg in [("frmDangKy", ""), ("frmGiaHanTV", "KH001"), ("frmDeXuatDVDK", "LT001"), ("frmXuLySuCo", "LT006")]:
+    for fn, arg in [("frmDangKy", ""), ("frmDoiMatKhau", ""), ("frmGiaHanTV", "KH001"), ("frmDeXuatDVDK", "LT001"), ("frmXuLySuCo", "LT006")]:
         app.DoCmd.OpenForm(fn, 0, "", "", -1, 0, arg)
         assert app.CurrentProject.AllForms(fn).IsLoaded, "Khong mo duoc dialog " + fn
         assert not app.Forms(fn).PopUp, fn + " chua dat PopUp=No!"
@@ -326,10 +338,11 @@ def main():
         p("  [Map HTML 5-Layer OK]", os.path.basename(html_f), os.path.getsize(html_f), "bytes")
 
     p("=== 4C. KIEM TRA LUONG KHACH HANG (DANG NHAP GMAIL/SDT/MAKH, + THEM LT AN MA, BAN DO & DOI HANG) ===")
-    for kh_ident in ("jihoon.park@gmail.com", "01012345001", "KH001"):
+    for kh_ident in ("jihoon.park@gmail.com", "01012345001", "KH001", "kh001"):
         app.DoCmd.Close(2, "frmMenuChinh", 2)
         app.DoCmd.OpenForm("frmDangNhap")
         app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = kh_ident
+        app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
         app.Forms("frmDangNhap").ThucHienDangNhap()
         assert app.Eval("CurRole()") == "Khách hàng" and app.Eval("CurMaKH()") == "KH001", f"Dang nhap KH bang {kh_ident} that bai!"
     p("  [Login KH OK] Dang nhap thanh cong bang Gmail, SDT va MaKH -> KH001")
@@ -381,7 +394,8 @@ def main():
     # Dang nhap lai Admin NV01
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV01"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv01"
+    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
     app.Forms("frmDangNhap").ThucHienDangNhap()
 
     p("=== 5. KIEM TRA TOI UU LO TRINH (LT003) ===")

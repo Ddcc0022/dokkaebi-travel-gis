@@ -79,7 +79,7 @@ namespace DokkaebiApp
             }
             if (args != null && args.Length > 0 && string.Equals(args[0], "--serve", StringComparison.OrdinalIgnoreCase))
             {
-                using (ApiServer srv = new ApiServer(wwwDir, assetsDir, svc, (a, b) => ""))
+                using (ApiServer srv = new ApiServer(wwwDir, assetsDir, svc, (a, b) => "", false))
                 {
                     srv.Start();
                     Console.WriteLine("URL=" + srv.BaseUrl);
@@ -162,7 +162,7 @@ namespace DokkaebiApp
                 try { this.Icon = new Icon(icoPath); } catch { }
             }
 
-            _server = new ApiServer(wwwDir, assetsDir, svc, HandleNativeRequest);
+            _server = new ApiServer(wwwDir, assetsDir, svc, HandleNativeRequest, true);
             _server.Start();
 
             _splash = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(11, 37, 69) };
@@ -322,9 +322,12 @@ namespace DokkaebiApp
                     "ChiTietLichTrinh", "DVDiKem", "DiemDenDichVu", "KhachHang", "LichTrinh",
                     "LoaiDDDV", "LoaiDVDK", "LoaiKH", "LoaiNV", "NhanVien", "XaPhuong"
                 };
-                var tblRows = db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+                var tblRows = db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'sys_%' ORDER BY name");
                 if (tblRows.Count != 11)
                     throw new Exception("Expected 11 tables, found " + tblRows.Count);
+                var sysRows = db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sys_%' ORDER BY name");
+                if (sysRows.Count < 2)
+                    throw new Exception("Expected sys_TaiKhoan & sys_ViTriLive helper tables.");
                 var tblSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var r in tblRows) tblSet.Add(Convert.ToString(r["name"] ?? ""));
                 foreach (string req in expectedTables)
@@ -443,31 +446,32 @@ namespace DokkaebiApp
                 AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,99,1,?,0)", ddUnusedInLt3, lt3Id, dv1Id), "R15 SoLuongDVDK > 0 when MaDVDK set");
                 Console.WriteLine("[PASS] 2. Database constraints R1-R15 & all 11 FKs verified.");
 
-                // 3. Login by MaNV (Admin & Staff), MaKH, SDT, Gmail & Guest (no password!)
-                var sAdmin = svc.Login(adminNv);
+                // 3. Real Username/Password Login + Register + Password Change + Guest
+                var sAdmin = svc.Login(adminNv, "123456");
                 if (!Convert.ToBoolean(sAdmin["isAdmin"]) || Convert.ToString(sAdmin["role"]) != "Quản trị viên")
                     throw new Exception("Expected Admin login for " + adminNv);
                 if (sAdmin["user"] == null) throw new Exception("Expected user payload in login response.");
-                var sStaff = svc.Login(staffNv);
+                var sStaff = svc.Login(staffNv, "123456");
                 if (!Convert.ToBoolean(sStaff["isNV"]) || Convert.ToString(sStaff["role"]) != "Nhân viên")
                     throw new Exception("Expected Staff login for " + staffNv);
-                var sKhById = svc.Login(kh1Id);
+                var sKhById = svc.Login(kh1Id, "123456");
                 if (!Convert.ToBoolean(sKhById["isKH"]) || Convert.ToString(sKhById["maKH"]) != kh1Id)
                     throw new Exception("Expected Customer login by MaKH " + kh1Id);
-                var sKhBySdt = svc.Login(kh1Sdt);
+                var sKhBySdt = svc.Login(kh1Sdt, "123456");
                 if (!Convert.ToBoolean(sKhBySdt["isKH"]) || Convert.ToString(sKhBySdt["maKH"]) != kh1Id)
                     throw new Exception("Expected Customer login by SDT " + kh1Sdt);
-                var sKhByGmail = svc.Login(kh1Gmail);
+                var sKhByGmail = svc.Login(kh1Gmail, "123456");
                 if (!Convert.ToBoolean(sKhByGmail["isKH"]) || Convert.ToString(sKhByGmail["maKH"]) != kh1Id)
                     throw new Exception("Expected Customer login by Gmail " + kh1Gmail);
-                AssertApiFails(() => svc.Login("NOT_EXIST_USER_999"), "Không tìm thấy", "Invalid login 401", 401);
+                AssertApiFails(() => svc.Login(adminNv, "wrong_pw"), "không chính xác", "Wrong password 401", 401);
+                AssertApiFails(() => svc.Login("NOT_EXIST_USER_999", "123456"), "không chính xác", "Invalid login 401", 401);
                 var sGuest = svc.GuestLogin();
                 if (!Convert.ToBoolean(sGuest["isGuest"]))
                     throw new Exception("Expected Guest login.");
-                Console.WriteLine("[PASS] 3. Passwordless Login (MaNV Admin/Staff, MaKH, SDT, Gmail, Guest) verified.");
+                Console.WriteLine("[PASS] 3. Password Login (TenDangNhap/MaNV/MaKH/SDT/Gmail), wrong-password rejection & Guest verified.");
 
                 // 4. AppService R1-R15 + FK validations
-                svc.Login(adminNv);
+                svc.Login(adminNv, "123456");
                 AssertApiFails(() => svc.SaveItinerary(D("isNew", true, "MaLT", "T_API_1", "MaKH", kh1Id, "NgayBD", "2026-12-10", "NgayKT", "2026-12-09")), "R1:", "API R1");
                 AssertApiFails(() => svc.SaveItinerary(D("isNew", true, "MaLT", "T_API_2A", "MaKH", kh1Id, "NgayBD", "2026-12-10", "NgayKT", "2026-12-11", "QuangDuong", -5)), "R2:", "API R2 negative");
                 AssertApiFails(() => svc.SaveItinerary(D("isNew", true, "MaLT", "T_API_2B", "MaKH", kh1Id, "NgayBD", "2026-12-10", "NgayKT", "2026-12-11", "QuangDuong", 0, "ShapeLT", "LINESTRING(109.19 12.24, 109.20 12.25)")), "R2:", "API R2 shape with 0 km");
@@ -597,7 +601,7 @@ namespace DokkaebiApp
                 AssertApiFails(() => svc.GisExport("geojson", "LT:" + lt1Id), "đăng nhập", "Guest Export LT 403", 403);
                 svc.GetMapData("DD_ALL");
 
-                svc.Login(kh1Id);
+                svc.Login(kh1Id, "123456");
                 svc.GetMapData("KH:" + kh1Id);
                 svc.GetMapData("LT:" + lt1Id);
                 AssertApiFails(() => svc.GetMapData("KH:" + khOtherId), "chính mình", "Customer other KH map 403", 403);
@@ -607,7 +611,7 @@ namespace DokkaebiApp
                 AssertApiFails(() => svc.GisBuffer(12.2423, 109.1968, 1.5, true), "Quản trị viên", "Customer Buffer includeDv 403", 403);
                 AssertApiFails(() => svc.GisExport("geojson", "DV_ALL"), "Quản trị viên", "Customer Export DV_ALL 403", 403);
 
-                svc.Login(staffNv);
+                svc.Login(staffNv, "123456");
                 AssertApiFails(() => svc.GetMapData("DV_ALL"), "Quản trị viên", "Staff DV_ALL 403", 403);
                 AssertApiFails(() => svc.GetMapData("XP_ALL"), "Quản trị viên", "Staff XP_ALL 403", 403);
                 AssertApiFails(() => svc.GisBuffer(12.2423, 109.1968, 1.5, true), "Quản trị viên", "Staff Buffer includeDv 403", 403);
@@ -617,7 +621,7 @@ namespace DokkaebiApp
                     throw new Exception("Expected non-Admin GetGisLayers services to be empty.");
                 svc.GetMapData("LT:" + lt1Id);
 
-                svc.Login(adminNv);
+                svc.Login(adminNv, "123456");
                 if (((ICollection)((Dictionary<string, object>)svc.GetMapData("DV_ALL"))["pins"]).Count == 0)
                     throw new Exception("Expected Admin DV_ALL pins > 0.");
                 if (((ICollection)((Dictionary<string, object>)svc.GetMapData("XP_ALL"))["pins"]).Count == 0)
@@ -712,7 +716,13 @@ namespace DokkaebiApp
                 var expGpx = svc.GisExport("gpx", "LT:" + lt1Id);
                 if (!Convert.ToString(expGpx["content"]).Contains("<gpx version=\"1.1\" creator=\"DokkaebiTravelGIS\""))
                     throw new Exception("Invalid GPX export.");
-                Console.WriteLine("[PASS] 8. Real GIS Engine, WKT helpers, Measure & GeoJSON/KML/GPX Export verified.");
+                var livePos = (Dictionary<string, object>)svc.UpsertLiveLocation(D("lat", 12.2451, "lng", 109.1943, "accuracy", 8, "speed", 25, "heading", 90));
+                if (Math.Abs(TravelAlgorithms.Dbl(livePos["ViDo"], 0) - 12.2451) > 1e-5)
+                    throw new Exception("Expected UpsertLiveLocation to save ViDo.");
+                var liveList = (List<Dictionary<string, object>>)svc.GetLiveLocations();
+                if (liveList.Count == 0)
+                    throw new Exception("Expected GetLiveLocations count > 0.");
+                Console.WriteLine("[PASS] 8. Real GIS Engine, WKT helpers, Live GPS Telemetry, Measure & GeoJSON/KML/GPX Export verified.");
                 return 0;
             }
             catch (Exception ex)

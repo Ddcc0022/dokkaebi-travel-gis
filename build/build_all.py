@@ -91,10 +91,11 @@ def main():
     schema.load_data(app)
     schema.post_data(app)
 
-    print("6. Xay dung Phan he 1.1 & Dang nhap / Menu chinh (6 forms)...", flush=True)
+    print("6. Xay dung Phan he 1.1 & Dang nhap / Menu chinh (7 forms)...", flush=True)
     for fn_name, builder in [
         ("frmDangNhap", lambda: f_auth.build_frmDangNhap(app, banner_path)),
         ("frmDangKy", lambda: f_auth.build_frmDangKy(app)),
+        ("frmDoiMatKhau", lambda: f_auth.build_frmDoiMatKhau(app)),
         ("frmMenuChinh", lambda: f_auth.build_frmMenuChinh(app, logo_path)),
         ("frmTaiKhoan", lambda: f_auth.build_frmTaiKhoan(app)),
         ("frmSaoLuu", lambda: f_auth.build_frmSaoLuu(app)),

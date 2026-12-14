@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace DokkaebiApp
@@ -590,6 +591,35 @@ namespace DokkaebiApp
                             "AND EXISTS (SELECT 1 FROM DiemDenDichVu d WHERE d.MaDDDV = NEW.MaDDDV AND d.GioMo IS NOT NULL AND d.GioDong IS NOT NULL AND (NEW.GioDen < d.GioMo OR NEW.GioDen > d.GioDong)) " +
                             "BEGIN SELECT RAISE(ABORT, 'R12: Giờ đến phải nằm trong khung giờ hoạt động [GioMo, GioDong] của điểm đến.'); END;");
 
+                        ExecRaw(db,
+                            "CREATE TABLE IF NOT EXISTS sys_TaiKhoan (" +
+                            "TenDangNhap TEXT PRIMARY KEY, " +
+                            "MatKhauHash TEXT NOT NULL, " +
+                            "LoaiTK TEXT NOT NULL CHECK (LoaiTK IN ('NV', 'KH')), " +
+                            "MaNV TEXT UNIQUE REFERENCES NhanVien(MaNV) ON UPDATE CASCADE ON DELETE CASCADE, " +
+                            "MaKH TEXT UNIQUE REFERENCES KhachHang(MaKH) ON UPDATE CASCADE ON DELETE CASCADE, " +
+                            "TrangThai TEXT NOT NULL DEFAULT 'Hoạt động' CHECK (TrangThai IN ('Hoạt động', 'Tạm khóa')), " +
+                            "NgayTao TEXT DEFAULT (datetime('now', '+7 hours')), " +
+                            "LanDangNhapCuoi TEXT" +
+                            ");");
+                        ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_sys_TaiKhoan_MaNV ON sys_TaiKhoan(MaNV);");
+                        ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_sys_TaiKhoan_MaKH ON sys_TaiKhoan(MaKH);");
+                        ExecRaw(db,
+                            "CREATE TABLE IF NOT EXISTS sys_ViTriLive (" +
+                            "MaPhien TEXT PRIMARY KEY, " +
+                            "TenDangNhap TEXT NOT NULL DEFAULT '', " +
+                            "HoTen TEXT NOT NULL DEFAULT '', " +
+                            "VaiTro TEXT NOT NULL DEFAULT '', " +
+                            "MaLT TEXT REFERENCES LichTrinh(MaLT) ON UPDATE CASCADE ON DELETE SET NULL, " +
+                            "ViDo REAL NOT NULL, " +
+                            "KinhDo REAL NOT NULL, " +
+                            "DoChinhXac REAL NOT NULL DEFAULT 15, " +
+                            "TocDoKmh REAL NOT NULL DEFAULT 0, " +
+                            "HuongDi REAL NOT NULL DEFAULT 0, " +
+                            "CapNhatLuc TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))" +
+                            ");");
+                        ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_sys_ViTriLive_CapNhat ON sys_ViTriLive(CapNhatLuc);");
+
                         ExecRaw(db, "COMMIT;");
                     }
                     catch
@@ -603,6 +633,45 @@ namespace DokkaebiApp
                     try { ExecRaw(db, "PRAGMA foreign_keys = ON;"); } catch { }
                     sqlite3_close_v2(db);
                 }
+            }
+            EnsureSeededAccounts();
+        }
+
+        private void EnsureSeededAccounts()
+        {
+            var missingNv = Query("SELECT MaNV FROM NhanVien WHERE MaNV NOT IN (SELECT MaNV FROM sys_TaiKhoan WHERE MaNV IS NOT NULL)");
+            foreach (var r in missingNv)
+            {
+                string id = Convert.ToString(r["MaNV"] ?? "").Trim();
+                if (string.IsNullOrEmpty(id)) continue;
+                string uname = id.ToLowerInvariant();
+                string hash = ComputeSaltedSha256("123456", "dkt_" + uname);
+                Execute(
+                    "INSERT OR IGNORE INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?,?,?,?,?,?)",
+                    uname, hash, "NV", id, null, "Hoạt động");
+            }
+            var missingKh = Query("SELECT MaKH FROM KhachHang WHERE MaKH NOT IN (SELECT MaKH FROM sys_TaiKhoan WHERE MaKH IS NOT NULL)");
+            foreach (var r in missingKh)
+            {
+                string id = Convert.ToString(r["MaKH"] ?? "").Trim();
+                if (string.IsNullOrEmpty(id)) continue;
+                string uname = id.ToLowerInvariant();
+                string hash = ComputeSaltedSha256("123456", "dkt_" + uname);
+                Execute(
+                    "INSERT OR IGNORE INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?,?,?,?,?,?)",
+                    uname, hash, "KH", null, id, "Hoạt động");
+            }
+        }
+
+        public static string ComputeSaltedSha256(string password, string salt)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes((salt ?? "") + ":" + (password ?? ""));
+                byte[] dig = sha.ComputeHash(bytes);
+                StringBuilder sb = new StringBuilder(dig.Length * 2);
+                foreach (byte b in dig) sb.Append(b.ToString("x2"));
+                return "sha256:" + salt + ":" + sb.ToString();
             }
         }
 

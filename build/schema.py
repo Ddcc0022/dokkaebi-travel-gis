@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tao DUNG 11 bang ERD chuan (54 cot), 11 quan he khoa ngoai R1-R11, 15 RBTV phi khoa R1-R15, 14 QueryDefs & du lieu mau."""
 from gis_polygons import get_ward_wkt
+import hashlib
 
 dbText, dbBoolean, dbInteger, dbMemo = 10, 1, 3, 12
 dbFailOnError = 128
@@ -459,6 +460,32 @@ def create_schema(a):
             rel.Fields.Append(fl)
         db.Relations.Append(rel)
 
+    # Bang he thong van hanh (khong tinh vao 11 bang ERD chuan): sys_TaiKhoan & sys_ViTriLive
+    db.Execute("""CREATE TABLE sys_TaiKhoan (
+        TenDangNhap TEXT(50) CONSTRAINT PK_sys_TaiKhoan PRIMARY KEY,
+        MatKhauHash TEXT(200) NOT NULL,
+        LoaiTK TEXT(10) NOT NULL,
+        MaNV TEXT(20),
+        MaKH TEXT(20),
+        TrangThai TEXT(30) NOT NULL,
+        NgayTao DATETIME,
+        LanDangNhapCuoi DATETIME)""")
+    db.Execute("CREATE INDEX IX_sys_TaiKhoan_MaNV ON sys_TaiKhoan (MaNV)")
+    db.Execute("CREATE INDEX IX_sys_TaiKhoan_MaKH ON sys_TaiKhoan (MaKH)")
+
+    db.Execute("""CREATE TABLE sys_ViTriLive (
+        MaPhien TEXT(60) CONSTRAINT PK_sys_ViTriLive PRIMARY KEY,
+        TenDangNhap TEXT(50),
+        HoTen TEXT(120),
+        VaiTro TEXT(40),
+        MaLT TEXT(20),
+        ViDo DOUBLE NOT NULL,
+        KinhDo DOUBLE NOT NULL,
+        DoChinhXac DOUBLE,
+        TocDoKmh DOUBLE,
+        HuongDi DOUBLE,
+        CapNhatLuc DATETIME)""")
+
 
 # ==============================================================================
 # 14 QUERYDEFS CHUAN HOA SPEC v9 (THUOC TINH SUY DIEN CHI NAM TRONG QUERY)
@@ -643,6 +670,20 @@ def load_data(a):
             dv_ma, dv_sl = dvdk_seed.get((ma_lt, m), (None, None))
             ct_rows.append((m, ma_lt, ve, dv_ma, dv_sl))
         ins(db, "ChiTietLichTrinh", ["MaDDDV", "MaLT", "SoLuongVeDDDV", "MaDVDK", "SoLuongDVDK"], ct_rows)
+
+    def _hash_seed(uid, raw_pw="123456"):
+        salt = f"dkt_{uid.lower()}"
+        dig = hashlib.sha256(f"{salt}:{raw_pw}".encode("utf-8")).hexdigest()
+        return f"sha256:{salt}:{dig}"
+
+    tk_rows = []
+    for r in NHANVIEN:
+        ma_nv = r[0]
+        tk_rows.append((ma_nv.lower(), _hash_seed(ma_nv), "NV", ma_nv, None, "Hoạt động"))
+    for r in KHACHHANG:
+        ma_kh = r[0]
+        tk_rows.append((ma_kh.lower(), _hash_seed(ma_kh), "KH", None, ma_kh, "Hoạt động"))
+    ins(db, "sys_TaiKhoan", ["TenDangNhap", "MatKhauHash", "LoaiTK", "MaNV", "MaKH", "TrangThai"], tk_rows)
 
 
 def post_data(a):

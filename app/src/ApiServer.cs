@@ -43,6 +43,8 @@ namespace DokkaebiApp
         private readonly string _assetsDir;
         private readonly AppService _svc;
         private readonly Func<string, string, string> _nativeDialogCallback;
+        private readonly bool _onlineProxy;
+        private readonly string _cloudBaseUrl;
         private HttpListener _listener;
         private Thread _acceptThread;
         private volatile bool _running;
@@ -50,12 +52,15 @@ namespace DokkaebiApp
         public int Port { get; private set; }
         public string BaseUrl { get { return "http://127.0.0.1:" + Port + "/"; } }
 
-        public ApiServer(string wwwDir, string assetsDir, AppService svc, Func<string, string, string> nativeDialogCallback)
+        public ApiServer(string wwwDir, string assetsDir, AppService svc, Func<string, string, string> nativeDialogCallback, bool onlineProxy = false)
         {
             _wwwDir = wwwDir;
             _assetsDir = assetsDir;
             _svc = svc;
             _nativeDialogCallback = nativeDialogCallback;
+            _onlineProxy = onlineProxy && Environment.GetEnvironmentVariable("DOKKAEBI_OFFLINE") != "1";
+            _cloudBaseUrl = (Environment.GetEnvironmentVariable("DOKKAEBI_CLOUD_URL") ?? "https://dokkaebi-travel-gis.vercel.app").TrimEnd('/');
+            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
             Port = FindFreePort();
         }
 
@@ -147,8 +152,81 @@ namespace DokkaebiApp
                    (path == "/api/session" && method == "GET");
         }
 
+        private bool TryProxyToCloud(HttpListenerContext ctx, string method, string rawPath)
+        {
+            if (!_onlineProxy || rawPath.StartsWith("/api/native/", StringComparison.OrdinalIgnoreCase))
+                return false;
+            try
+            {
+                string target = _cloudBaseUrl + (ctx.Request.RawUrl ?? rawPath);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(target);
+                req.Method = method;
+                req.Timeout = 4500;
+                req.ReadWriteTimeout = 4500;
+                req.KeepAlive = true;
+                req.AllowAutoRedirect = false;
+
+                string tok = ctx.Request.Headers["X-Dkt-Token"];
+                if (!string.IsNullOrEmpty(tok)) req.Headers["X-Dkt-Token"] = tok;
+                string auth = ctx.Request.Headers["Authorization"];
+                if (!string.IsNullOrEmpty(auth)) req.Headers["Authorization"] = auth;
+                string ck = ctx.Request.Headers["Cookie"];
+                if (!string.IsNullOrEmpty(ck)) req.Headers["Cookie"] = ck;
+
+                if (method != "GET" && method != "HEAD" && ctx.Request.HasEntityBody)
+                {
+                    req.ContentType = string.IsNullOrEmpty(ctx.Request.ContentType) ? "application/json; charset=utf-8" : ctx.Request.ContentType;
+                    using (MemoryStream ms = new MemoryStream())
+                    {
+                        ctx.Request.InputStream.CopyTo(ms);
+                        byte[] payload = ms.ToArray();
+                        req.ContentLength = payload.Length;
+                        if (payload.Length > 0)
+                        {
+                            using (Stream reqStream = req.GetRequestStream()) reqStream.Write(payload, 0, payload.Length);
+                        }
+                    }
+                }
+
+                HttpWebResponse cloudResp;
+                try
+                {
+                    cloudResp = (HttpWebResponse)req.GetResponse();
+                }
+                catch (WebException wex)
+                {
+                    if (wex.Response == null) return false;
+                    cloudResp = (HttpWebResponse)wex.Response;
+                }
+
+                using (cloudResp)
+                using (MemoryStream outMs = new MemoryStream())
+                {
+                    Stream s = cloudResp.GetResponseStream();
+                    if (s != null) s.CopyTo(outMs);
+                    byte[] outBytes = outMs.ToArray();
+                    ctx.Response.StatusCode = (int)cloudResp.StatusCode;
+                    ctx.Response.ContentType = string.IsNullOrEmpty(cloudResp.ContentType) ? "application/json; charset=utf-8" : cloudResp.ContentType;
+                    ctx.Response.AddHeader("Cache-Control", "no-store");
+                    string setCookie = cloudResp.Headers["Set-Cookie"];
+                    if (!string.IsNullOrEmpty(setCookie)) ctx.Response.AddHeader("Set-Cookie", setCookie);
+                    string disp = cloudResp.Headers["Content-Disposition"];
+                    if (!string.IsNullOrEmpty(disp)) ctx.Response.AddHeader("Content-Disposition", disp);
+                    ctx.Response.ContentLength64 = outBytes.Length;
+                    ctx.Response.OutputStream.Write(outBytes, 0, outBytes.Length);
+                    ctx.Response.OutputStream.Close();
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void HandleApi(HttpListenerContext ctx, string method, string path)
         {
+            if (TryProxyToCloud(ctx, method, path)) return;
             try
             {
                 Dictionary<string, object> body = ReadJsonBody(ctx.Request);
@@ -282,13 +360,27 @@ namespace DokkaebiApp
             if ((path == "/api/me" || path == "/api/session") && method == "GET") return _svc.GetSessionInfo();
             if (path == "/api/login" && method == "POST")
             {
-                string ident = Str(body, "identifier");
+                string ident = Str(body, "TenDangNhap");
+                if (string.IsNullOrEmpty(ident)) ident = Str(body, "identifier");
                 if (string.IsNullOrEmpty(ident)) ident = Str(body, "username");
-                return _svc.Login(ident);
+                string pwd = body.ContainsKey("MatKhau") && body["MatKhau"] != null
+                    ? Convert.ToString(body["MatKhau"])
+                    : (body.ContainsKey("password") && body["password"] != null ? Convert.ToString(body["password"]) : "");
+                return _svc.Login(ident, pwd);
             }
             if (path == "/api/guest" && method == "POST") return _svc.GuestLogin();
             if (path == "/api/logout" && method == "POST") return _svc.Logout();
             if (path == "/api/register" && method == "POST") return _svc.RegisterCustomer(body);
+            if (path == "/api/auth/change-password" && method == "POST")
+            {
+                string oldPw = body.ContainsKey("oldPassword") && body["oldPassword"] != null
+                    ? Convert.ToString(body["oldPassword"])
+                    : Str(body, "MatKhauCu");
+                string newPw = body.ContainsKey("newPassword") && body["newPassword"] != null
+                    ? Convert.ToString(body["newPassword"])
+                    : Str(body, "MatKhauMoi");
+                return _svc.ChangePassword(oldPw, newPw);
+            }
             if (path == "/api/dashboard" && method == "GET") return _svc.GetDashboard();
             if (path == "/api/help" && method == "GET") return _svc.GetHelpTopics();
 
@@ -297,6 +389,12 @@ namespace DokkaebiApp
                 return _svc.GetUsers(q["role"] ?? q["maLoaiNV"]);
             if ((path == "/api/users" || path == "/api/users/save" || path == "/api/accounts/save") && method == "POST")
                 return _svc.SaveUser(body);
+            if (path == "/api/users/reset-password" && method == "POST")
+                return _svc.ResetUserPassword(
+                    Str(body, "TenDangNhap") != "" ? Str(body, "TenDangNhap") : Str(body, "username"),
+                    body.ContainsKey("MatKhau") && body["MatKhau"] != null ? Convert.ToString(body["MatKhau"]) : Str(body, "newPassword"));
+            if (path == "/api/users/toggle-status" && method == "POST")
+                return _svc.ToggleAccountStatus(Str(body, "TenDangNhap") != "" ? Str(body, "TenDangNhap") : Str(body, "username"));
             if (path == "/api/users/delete" && method == "POST")
                 return _svc.DeleteUser(Str(body, "MaNV") != "" ? Str(body, "MaNV") : Str(body, "id"));
             if (path.StartsWith("/api/users/") && method == "DELETE")
@@ -466,6 +564,10 @@ namespace DokkaebiApp
             }
 
             // Real GIS Spatial Engine & Export
+            if (path == "/api/gis/live-location" && method == "POST")
+                return _svc.UpsertLiveLocation(body);
+            if (path == "/api/gis/live-locations" && method == "GET")
+                return _svc.GetLiveLocations();
             if (path == "/api/gis/layers" && method == "GET")
                 return _svc.GetGisLayers();
             if (path == "/api/gis/wards" && method == "GET")

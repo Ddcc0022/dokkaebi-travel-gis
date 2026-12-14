@@ -1,0 +1,8 @@
+{
+  "appId": "com.dokkaebitravel.gis",
+  "appName": "Dokkaebi Travel",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  }
+}

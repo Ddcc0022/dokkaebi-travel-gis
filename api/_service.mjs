@@ -58,7 +58,40 @@ export function verifySessionCookie(raw) {
   }
 }
 
+export function hashPassword(password, fixedSalt = null) {
+  const pw = String(password || "");
+  const salt = fixedSalt || crypto.randomBytes(8).toString("hex");
+  const digest = crypto.createHash("sha256").update(`${salt}:${pw}`, "utf8").digest("hex");
+  return `sha256:${salt}:${digest}`;
+}
+
+export function verifyPassword(password, storedHash) {
+  const pw = String(password || "");
+  const raw = String(storedHash || "").trim();
+  if (!pw || !raw) return false;
+  const parts = raw.split(":");
+  if (parts.length !== 3 || parts[0] !== "sha256") return false;
+  const [, salt, hex] = parts;
+  const actual = crypto.createHash("sha256").update(`${salt}:${pw}`, "utf8").digest("hex");
+  if (actual.length !== hex.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(actual, "utf8"), Buffer.from(hex, "utf8"));
+}
+
+export function normalizeUsername(u) {
+  return String(u || "").trim().toLowerCase();
+}
+
 export function parseCookieSession(req) {
+  const hdrToken = String(req.headers?.["x-dkt-token"] || "").trim();
+  if (hdrToken) {
+    const s = verifySessionCookie(hdrToken);
+    if (s && s.role) return s;
+  }
+  const auth = String(req.headers?.authorization || "").trim();
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    const s = verifySessionCookie(auth.slice(7).trim());
+    if (s && s.role) return s;
+  }
   const raw = req.headers?.cookie || "";
   for (const part of raw.split(";")) {
     const idx = part.indexOf("=");
@@ -79,7 +112,7 @@ export function toPublicUser(s) {
     hoTen: s?.hoTen || "",
     id: s?.id || "",
     identifier: s?.identifier || "",
-    username: s?.identifier || "",
+    username: s?.username || s?.identifier || "",
     maNV: s?.maNV || "",
     maKH: s?.maKH || "",
     title: s?.title || "",
@@ -123,11 +156,13 @@ function strVal(obj, ...keys) {
   return v === null || v === undefined ? "" : String(v).trim();
 }
 
-export async function login(db, identifier) {
+export async function login(db, identifier, password) {
   const id = String(identifier || "").trim();
-  if (!id) throw new ApiError("Vui lòng nhập Mã nhân viên (MaNV) hoặc SĐT / Gmail / Mã khách hàng.", 400);
+  const pw = String(password || "");
+  if (!id || !pw) throw new ApiError("Vui lòng nhập đầy đủ Tên đăng nhập và Mật khẩu!", 400);
 
-  const [nvs, loaiNvs, khs, loaiKhs] = await Promise.all([
+  const [tks, nvs, loaiNvs, khs, loaiKhs] = await Promise.all([
+    db.selectAll("sys_TaiKhoan"),
     db.selectAll("NhanVien"),
     db.selectAll("LoaiNV"),
     db.selectAll("KhachHang"),
@@ -135,14 +170,45 @@ export async function login(db, identifier) {
   ]);
   const lnvMap = Object.fromEntries(loaiNvs.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
   const lkhMap = Object.fromEntries(loaiKhs.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
+  const idLow = id.toLowerCase();
 
-  const nv = nvs.find((n) => n.MaNV.toUpperCase() === id.toUpperCase());
+  let tk = tks.find((t) => String(t.TenDangNhap || "").toLowerCase() === idLow);
+  let nv = tk && tk.MaNV ? nvs.find((n) => n.MaNV === tk.MaNV) : null;
+  let kh = tk && tk.MaKH ? khs.find((k) => k.MaKH === tk.MaKH) : null;
+
+  if (!tk) {
+    nv = nvs.find((n) => n.MaNV.toUpperCase() === id.toUpperCase());
+    if (nv) tk = tks.find((t) => t.MaNV === nv.MaNV);
+  }
+  if (!tk && !nv) {
+    kh = khs.find(
+      (k) =>
+        k.MaKH.toUpperCase() === id.toUpperCase() ||
+        (k.SDT && k.SDT.trim() === id) ||
+        (k.Gmail && k.Gmail.trim().toLowerCase() === idLow)
+    );
+    if (kh) tk = tks.find((t) => t.MaKH === kh.MaKH);
+  }
+
+  if (!tk || !verifyPassword(pw, tk.MatKhauHash)) {
+    throw new ApiError("Tên đăng nhập hoặc mật khẩu không chính xác!", 401);
+  }
+  if (tk.TrangThai === "Tạm khóa") {
+    throw new ApiError("Tài khoản của bạn hiện đang bị tạm khóa. Vui lòng liên hệ Quản trị viên!", 403);
+  }
+
+  try {
+    await db.updateWhere("sys_TaiKhoan", { TenDangNhap: tk.TenDangNhap }, { LanDangNhapCuoi: new Date().toISOString() });
+  } catch {
+    // non-fatal timestamp update
+  }
+
   if (nv) {
     const tenLoai = lnvMap[nv.MaLoaiNV] || nv.MaLoaiNV;
     const isAdm = nv.MaLoaiNV === "LNV01" || tenLoai.toLowerCase().includes("quản trị");
     const sess = {
-      identifier: nv.MaNV,
-      username: nv.MaNV,
+      identifier: tk.TenDangNhap,
+      username: tk.TenDangNhap,
       role: isAdm ? "Quản trị viên" : "Nhân viên",
       id: nv.MaNV,
       maNV: nv.MaNV,
@@ -154,16 +220,10 @@ export async function login(db, identifier) {
     return { user: toPublicUser(sess), _cookie: sess };
   }
 
-  const kh = khs.find(
-    (k) =>
-      k.MaKH.toUpperCase() === id.toUpperCase() ||
-      (k.SDT && k.SDT.trim() === id) ||
-      (k.Gmail && k.Gmail.trim().toLowerCase() === id.toLowerCase())
-  );
   if (kh) {
     const sess = {
-      identifier: kh.MaKH,
-      username: kh.MaKH,
+      identifier: tk.TenDangNhap,
+      username: tk.TenDangNhap,
       role: "Khách hàng",
       id: kh.MaKH,
       maNV: "",
@@ -175,7 +235,80 @@ export async function login(db, identifier) {
     return { user: toPublicUser(sess), _cookie: sess };
   }
 
-  throw new ApiError("Không tìm thấy hồ sơ nhân viên (MaNV) hoặc khách hàng (MaKH / SĐT / Gmail) tương ứng!", 401);
+  throw new ApiError("Tài khoản chưa liên kết hồ sơ hợp lệ!", 401);
+}
+
+export async function changePassword(db, sess, oldPassword, newPassword) {
+  requireLoggedIn(sess);
+  if (sess.role === "Khách vãng lai") throw new ApiError("Khách vãng lai không có tài khoản đổi mật khẩu.", 403);
+  const oldPw = String(oldPassword || "");
+  const newPw = String(newPassword || "");
+  if (!oldPw || !newPw) throw new ApiError("Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.", 400);
+  if (newPw.length < 6) throw new ApiError("Mật khẩu mới phải có tối thiểu 6 ký tự.", 400);
+
+  const tks = await db.selectAll("sys_TaiKhoan");
+  const tk =
+    tks.find((t) => String(t.TenDangNhap || "").toLowerCase() === String(sess.username || "").toLowerCase()) ||
+    tks.find((t) => (sess.maNV && t.MaNV === sess.maNV) || (sess.maKH && t.MaKH === sess.maKH));
+  if (!tk || !verifyPassword(oldPw, tk.MatKhauHash)) {
+    throw new ApiError("Mật khẩu hiện tại không chính xác!", 400);
+  }
+  await db.updateWhere("sys_TaiKhoan", { TenDangNhap: tk.TenDangNhap }, { MatKhauHash: hashPassword(newPw) });
+  return { message: "Đổi mật khẩu thành công!" };
+}
+
+export async function upsertLiveLocation(db, sess, body) {
+  requireLoggedIn(sess);
+  const lat = toNum(pick(body, "lat", "ViDo"), NaN);
+  const lng = toNum(pick(body, "lng", "lon", "KinhDo"), NaN);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new ApiError("Tọa độ GPS không hợp lệ.", 400);
+  }
+  const acc = Math.max(1, toNum(pick(body, "accuracy", "DoChinhXac"), 15));
+  const spd = Math.max(0, toNum(pick(body, "speed", "TocDoKmh"), 0));
+  const hdg = toNum(pick(body, "heading", "HuongDi"), 0);
+  const maLT = strVal(body, "maLT", "MaLT") || null;
+  const deviceId = strVal(body, "deviceId", "MaPhien").replace(/[^a-zA-Z0-9_:-]/g, "").slice(0, 40);
+  const maPhien =
+    sess.role === "Khách hàng"
+      ? `KH:${sess.maKH}`
+      : sess.role === "Quản trị viên" || sess.role === "Nhân viên"
+        ? `NV:${sess.maNV}`
+        : `GUEST:${deviceId || "WEB"}`;
+
+  const row = {
+    MaPhien: maPhien,
+    TenDangNhap: sess.username || "guest",
+    HoTen: sess.hoTen || "Khách tham quan",
+    VaiTro: sess.role,
+    MaLT: maLT,
+    ViDo: roundN(lat, 6),
+    KinhDo: roundN(lng, 6),
+    DoChinhXac: roundN(acc, 1),
+    TocDoKmh: roundN(spd, 1),
+    HuongDi: roundN(hdg, 1),
+    CapNhatLuc: new Date().toISOString(),
+  };
+  await db.upsert("sys_ViTriLive", row, "MaPhien");
+  return row;
+}
+
+export async function getLiveLocations(db, sess) {
+  requireLoggedIn(sess);
+  const rows = await db.selectAll("sys_ViTriLive");
+  const cutoff = Date.now() - 30 * 60_000;
+  const active = rows
+    .filter((r) => {
+      const ts = Date.parse(r.CapNhatLuc || "");
+      return Number.isFinite(ts) ? ts >= cutoff : true;
+    })
+    .sort((a, b) => String(b.CapNhatLuc || "").localeCompare(String(a.CapNhatLuc || "")));
+
+  if (sess.role === "Quản trị viên" || sess.role === "Nhân viên") {
+    return active;
+  }
+  const ownPrefix = sess.role === "Khách hàng" ? `KH:${sess.maKH}` : "GUEST:";
+  return active.filter((r) => (sess.role === "Khách hàng" ? r.MaPhien === ownPrefix : String(r.MaPhien || "").startsWith("GUEST:")));
 }
 
 export function guestLogin() {
@@ -470,11 +603,67 @@ export async function saveCustomer(db, sess, body, allowSelfRegister = false) {
 
   const row = { MaKH: ma, MaLoaiKH: maLoai, HoKH: ho, TenKH: ten, NgaySinh: ngaySinh, DiaChi: diaChi, SDT: sdt, GioiTinh: gt, Gmail: gmail };
   const exists = await db.selectOne("KhachHang", { MaKH: ma });
-  if (exists && !isNew) await db.updateWhere("KhachHang", { MaKH: ma }, row);
-  else if (exists && isNew) throw new ApiError(`Mã khách hàng [${ma}] đã tồn tại.`, 400);
-  else await db.insert("KhachHang", row);
+  let createdUsername = "";
 
-  return { message: `Đã lưu khách hàng ${ma} — ${ho} ${ten}.`, MaKH: ma };
+  if (allowSelfRegister) {
+    const rawUser = normalizeUsername(strVal(body, "TenDangNhap", "tenDangNhap", "username"));
+    const matKhau = strVal(body, "MatKhau", "matKhau", "password");
+    const xacNhan = strVal(body, "XacNhanMatKhau", "xacNhanMatKhau", "confirmPassword");
+    if (!/^[a-z0-9_.-]{3,32}$/.test(rawUser)) {
+      throw new ApiError("Tên đăng nhập phải gồm 3–32 ký tự chữ thường, số hoặc dấu '.', '_', '-'.", 400);
+    }
+    if (matKhau.length < 6) throw new ApiError("Mật khẩu đăng ký phải có tối thiểu 6 ký tự.", 400);
+    if (xacNhan && xacNhan !== matKhau) throw new ApiError("Mật khẩu xác nhận không khớp.", 400);
+    const tks = await db.selectAll("sys_TaiKhoan");
+    if (tks.some((t) => normalizeUsername(t.TenDangNhap) === rawUser)) {
+      throw new ApiError(`Tên đăng nhập [${rawUser}] đã tồn tại trên hệ thống!`, 400);
+    }
+    if (exists) throw new ApiError(`Mã khách hàng [${ma}] đã tồn tại.`, 400);
+    await db.insert("KhachHang", row);
+    try {
+      await db.insert("sys_TaiKhoan", {
+        TenDangNhap: rawUser,
+        MatKhauHash: hashPassword(matKhau),
+        LoaiTK: "KH",
+        MaNV: null,
+        MaKH: ma,
+        TrangThai: "Hoạt động",
+      });
+    } catch (err) {
+      try {
+        await db.deleteWhere("KhachHang", { MaKH: ma });
+      } catch {}
+      throw err;
+    }
+    createdUsername = rawUser;
+  } else {
+    if (exists && !isNew) await db.updateWhere("KhachHang", { MaKH: ma }, row);
+    else if (exists && isNew) throw new ApiError(`Mã khách hàng [${ma}] đã tồn tại.`, 400);
+    else {
+      await db.insert("KhachHang", row);
+      const rawUser = normalizeUsername(strVal(body, "TenDangNhap", "tenDangNhap", "username") || ma);
+      const matKhau = strVal(body, "MatKhau", "matKhau", "password") || "123456";
+      try {
+        await db.insert("sys_TaiKhoan", {
+          TenDangNhap: rawUser,
+          MatKhauHash: hashPassword(matKhau),
+          LoaiTK: "KH",
+          MaNV: null,
+          MaKH: ma,
+          TrangThai: "Hoạt động",
+        });
+      } catch {}
+      createdUsername = rawUser;
+    }
+  }
+
+  return {
+    message: allowSelfRegister
+      ? `Đăng ký thành công! Vui lòng đăng nhập bằng tài khoản [${createdUsername}].`
+      : `Đã lưu khách hàng ${ma} — ${ho} ${ten}.`,
+    MaKH: ma,
+    TenDangNhap: createdUsername,
+  };
 }
 
 export async function extendMembership(db, sess, body) {

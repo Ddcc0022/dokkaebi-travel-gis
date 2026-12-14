@@ -52,8 +52,8 @@ registerView("itineraries", async (arg = null) => {
 
   renderShell(
     {
-      title: "Lập & Tối ưu hóa Lịch trình cá nhân (LichTrinh)",
-      sub: "SPEC v9 • 8 cột ChiTietLichTrinh (SoLuongVeDDDV, MaDVDK, SoLuongDVDK) • Thuộc tính suy diễn động (ThanhTienVe, ThanhTienDVDK, TongChiPhi, TrangThai, GioDi)"
+      title: "Lập & Tối ưu hóa Lịch trình cá nhân",
+      sub: "Thiết kế lộ trình tham quan, tối ưu đường đi, đặt dịch vụ đi kèm và dự toán chi phí"
     },
     `<div class="split-itinerary">
       <div class="card">
@@ -80,7 +80,7 @@ registerView("itineraries", async (arg = null) => {
       <div style="display:flex;flex-direction:column;gap:12px">
         <div class="card">
           <div class="card-title">
-            <span class="card-title-left">${ico("sliders", 16)} Thông tin lịch trình (LichTrinh)</span>
+            <span class="card-title-left">${ico("sliders", 16)} Thông tin lịch trình</span>
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
               <span id="ltDirtyBadge" class="badge badge-orange hidden">Chưa lưu vào hệ thống</span>
               <span id="ltDaysBadge" class="badge badge-blue tabular">1 ngày</span>
@@ -91,26 +91,26 @@ registerView("itineraries", async (arg = null) => {
 
           <div class="form-grid form-grid-3">
             <div class="field" id="ltMaField">
-              <label>${state.session.isKH ? "Mã lịch trình (MaLT)" : "Mã lịch trình (MaLT)"}</label>
+              <label>Mã lịch trình</label>
               <input id="ltMa" ${state.session.isKH ? "readonly" : ""} placeholder="Tự sinh khi lưu" />
             </div>
             <div class="field" id="ltKHField">
-              <label>Khách hàng (MaKH *)</label>
+              <label>Khách hàng *</label>
               <select id="ltKH" ${state.session.isKH ? "disabled" : ""}>
-                ${state.session.isKH ? "" : `<option value="">-- Chọn khách hàng --</option>`}
+                ${state.session.isKH ? "" : `<option value="">Chọn khách hàng</option>`}
                 ${(lu.khachHang || []).map(k => `<option value="${esc(k.MaKH)}">${esc(k.MaKH)} — ${esc(k.HoTen || `${k.HoKH || ""} ${k.TenKH || ""}`.trim())}</option>`).join("")}
               </select>
             </div>
             <div class="field">
-              <label>Nhân viên phụ trách (MaNV)</label>
+              <label>Nhân viên phụ trách</label>
               <select id="ltNV" ${state.session.isKH ? "disabled" : ""}>
-                <option value="">-- Tự phân công khi lưu --</option>
+                <option value="">Tự phân công khi lưu</option>
                 ${(lu.nhanVien || []).map(n => `<option value="${esc(n.MaNV)}">${esc(n.MaNV)} — ${esc(n.HoTen || `${n.HoNV || ""} ${n.TenNV || ""}`.trim())}</option>`).join("")}
               </select>
             </div>
-            <div class="field"><label>Ngày bắt đầu (NgayBD *)</label><input id="ltBD" type="date" /></div>
-            <div class="field"><label>Ngày kết thúc (NgayKT *)</label><input id="ltKT" type="date" /></div>
-            <div class="field"><label>Quãng đường tối ưu (QuangDuong)</label><input id="ltKm" readonly value="0.00 km" /></div>
+            <div class="field"><label>Ngày bắt đầu *</label><input id="ltBD" type="date" /></div>
+            <div class="field"><label>Ngày kết thúc *</label><input id="ltKT" type="date" /></div>
+            <div class="field"><label>Quãng đường tối ưu</label><input id="ltKm" readonly value="0.00 km" /></div>
           </div>
 
           <!-- Distance, Duration, Ticket Cost & Stop Progress Summary Strip -->
@@ -174,20 +174,20 @@ registerView("itineraries", async (arg = null) => {
 
           <div id="tabPane2" class="hidden">
             <div style="font-size:12px;color:var(--azure-700);background:var(--azure-50);border:1px solid #BAE6FD;border-radius:8px;padding:8px 11px;margin-bottom:9px">
-              <b>Đăng ký &amp; Đề xuất dịch vụ đi kèm (ChiTietLichTrinh):</b> Chọn chặng điểm đến, chọn dịch vụ đối tác (cùng Xã/Phường được ưu tiên gắn ★), nhập <b>SL DV</b> (&gt; 0) rồi bấm <b>✓ Đăng ký DV vào chặng</b>.
+              <b>Đăng ký &amp; Đề xuất dịch vụ đi kèm:</b> Chọn chặng điểm đến, chọn dịch vụ đối tác phù hợp, nhập số lượng rồi bấm <b>Đăng ký DV</b>.
             </div>
             <div class="card" style="padding:10px 12px;margin-bottom:10px;background:var(--surface-2);border:1px solid var(--border)">
               <div class="form-grid" style="grid-template-columns:1.25fr 1.45fr 0.45fr auto;gap:8px;align-items:end">
                 <div class="field">
-                  <label>Chặng tham quan (*)</label>
+                  <label>Chặng tham quan *</label>
                   <select id="tab2Stop"></select>
                 </div>
                 <div class="field">
-                  <label>Dịch vụ đi kèm (DVDiKem *)</label>
+                  <label>Dịch vụ đi kèm *</label>
                   <select id="tab2Service"></select>
                 </div>
                 <div class="field">
-                  <label>SL DV (*)</label>
+                  <label>Số lượng DV *</label>
                   <input id="tab2Qty" type="number" min="1" value="1" />
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -198,7 +198,7 @@ registerView("itineraries", async (arg = null) => {
             </div>
             <div class="filter-bar" style="margin-bottom:8px">
               <select id="tab2ScopeFilter" style="min-width:220px">
-                <option value="XP">Gợi ý cùng Xã/Phường với chặng (qryGoiYDVDK)</option>
+                <option value="XP">Gợi ý cùng Xã/Phường với chặng</option>
                 <option value="ALL">Toàn bộ đối tác DV đi kèm tại Nha Trang</option>
               </select>
               <span style="font-size:12px;color:var(--text-subtle)">Bấm <b>Đăng ký DV</b> trực tiếp trên dòng bên dưới để gán nhanh vào chặng đang chọn.</span>
@@ -1160,15 +1160,12 @@ async function openServiceSuggestionModal(maLT, onUpdated = null, draftCtx = nul
   let currentStops = [];
 
   showModal({
-    title: "Đăng ký & Đề xuất Dịch vụ đi kèm (MaDVDK + SoLuongDVDK)",
+    title: "Đăng ký & Đề xuất Dịch vụ đi kèm",
     large: true,
     bodyHtml: `
-      <div style="padding:9px 12px;border-radius:8px;background:var(--azure-50);border:1px solid #BAE6FD;font-size:12px;color:var(--azure-700);margin-bottom:10px">
-        <b>Gợi ý từ qryGoiYDVDK &amp; Đặt dịch vụ (book-service):</b> Chọn chặng điểm đến, nhập số lượng <b>SoLuongDVDK</b> (&gt; 0) và bấm <b>Đặt DV</b> để lưu <code>MaDVDK</code> + <code>SoLuongDVDK</code> vào <code>ChiTietLichTrinh</code>.
-      </div>
       <div class="filter-bar">
         ${draftCtx
-          ? `<input id="sdLT" readonly value="${esc(draftCtx.label)}${draftCtx.maLT ? "" : " (Bản nháp chưa lưu)"}" style="flex:1;font-weight:700" />`
+          ? `<input id="sdLT" readonly value="${esc(draftCtx.label)}" style="flex:1;font-weight:700" />`
           : `<select id="sdLT" style="flex:1">${lts.map(x => `<option value="${esc(x.MaLT)}" ${x.MaLT === maLT ? "selected" : ""}>${esc(x.MaLT)} — ${esc(x.TenKhach || x.MaKH)}</option>`).join("")}</select>`}
         <select id="sdScope">
           <option value="STOP_XP">Cùng Xã/Phường với chặng đang chọn</option>
@@ -1176,19 +1173,19 @@ async function openServiceSuggestionModal(maLT, onUpdated = null, draftCtx = nul
           <option value="ALL">Toàn bộ đối tác DV đi kèm tại Nha Trang</option>
         </select>
         <select id="sdType">
-          <option value="">(Tất cả loại DV)</option>
-          ${types.map(t => `<option value="${esc(t.MaLoaiDVDK)}">${esc(t.TenLoaiDVDK)} (${fmtMoney(t.ChiPhi)})</option>`).join("")}
+          <option value="">Tất cả loại dịch vụ</option>
+          ${types.map(t => `<option value="${esc(t.MaLoaiDVDK)}">${esc(t.TenLoaiDVDK)}</option>`).join("")}
         </select>
       </div>
       <div class="form-grid" style="grid-template-columns:1.6fr 0.7fr;margin-bottom:10px">
-        <div class="field"><label>Chặng điểm tham quan cần đặt DV (MaDDDV *)</label><select id="sdStop"></select></div>
-        <div class="field"><label>Số lượng DV đi kèm (SoLuongDVDK *)</label><input id="sdQty" type="number" min="1" value="1" /></div>
+        <div class="field"><label>Chặng điểm tham quan *</label><select id="sdStop"></select></div>
+        <div class="field"><label>Số lượng dịch vụ *</label><input id="sdQty" type="number" min="1" value="1" /></div>
       </div>
       <div id="sdBookedBanner" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:8px;background:var(--teal-50);border:1px solid #99F6E4;font-size:12px;margin-bottom:8px"></div>
       <div id="sdWards" style="font-size:12px;font-weight:700;color:var(--azure-700);margin-bottom:8px"></div>
       <div class="table-wrap" style="max-height:260px;margin-bottom:10px">
         <table class="data-table">
-          <thead><tr><th>Mã DV</th><th>Tên dịch vụ đi kèm</th><th>Loại DV</th><th>Xã/Phường</th><th>Khoảng cách</th><th>Đơn giá (ChiPhi)</th><th>Thao tác</th></tr></thead>
+          <thead><tr><th>Mã DV</th><th>Tên dịch vụ đi kèm</th><th>Loại DV</th><th>Xã/Phường</th><th>Khoảng cách</th><th>Đơn giá</th><th>Thao tác</th></tr></thead>
           <tbody id="sdTbody"></tbody>
         </table>
       </div>`,
@@ -1428,26 +1425,26 @@ async function openIncidentModal(maLT, onUpdated = null, draftCtx = null) {
   let currentCandList = [];
 
   showModal({
-    title: "Xử lý sự cố thời gian thực & Tái tối ưu lộ trình (SPEC v9)",
+    title: "Xử lý sự cố & Tái tối ưu lộ trình",
     large: true,
     bodyHtml: `
       <div class="split-2" style="grid-template-columns:1fr 1.15fr">
         <div>
           <div class="form-grid" style="grid-template-columns:1fr">
-            <div class="field"><label>Lịch trình (*)</label>
+            <div class="field"><label>Lịch trình *</label>
               ${draftCtx
-                ? `<input id="incLT" readonly value="${esc(draftCtx.label)}${draftCtx.maLT ? "" : " (Bản nháp chưa lưu)"}" />`
-                : `<select id="incLT">${lts.map(x => `<option value="${esc(x.MaLT)}" ${x.MaLT === maLT ? "selected" : ""}>${esc(x.MaLT)} — ${esc(x.TenKhach || x.MaKH)} (${fmtDateVn(x.NgayBD)})</option>`).join("")}</select>`}
+                ? `<input id="incLT" readonly value="${esc(draftCtx.label)}" />`
+                : `<select id="incLT">${lts.map(x => `<option value="${esc(x.MaLT)}" ${x.MaLT === maLT ? "selected" : ""}>${esc(x.MaLT)} — ${esc(x.TenKhach || x.MaKH)}</option>`).join("")}</select>`}
             </div>
-            <div class="field"><label>Điểm đến gặp sự cố (MaDDDV *)</label><select id="incStop"></select></div>
-            <div class="field"><label>Phương án xử lý trên ChiTietLichTrinh (*)</label>
+            <div class="field"><label>Điểm đến gặp sự cố *</label><select id="incStop"></select></div>
+            <div class="field"><label>Phương án xử lý *</label>
               <select id="incAction">
-                <option value="THAY">Đổi sang điểm thay thế (Hoán đổi chặng &amp; tái tối ưu)</option>
-                <option value="BO">Hủy / Bỏ chặng khỏi lịch trình (&amp; tái tối ưu)</option>
+                <option value="THAY">Đổi sang điểm thay thế &amp; tái tối ưu</option>
+                <option value="BO">Hủy / Bỏ chặng khỏi lịch trình</option>
               </select>
             </div>
             <div class="field">
-              <label>Lý do sự cố (để gợi ý điểm thay thế phù hợp)</label>
+              <label>Lý do sự cố</label>
               <input id="incNote" placeholder="VD: Thời tiết xấu / Điểm đến đóng cửa đột xuất..." />
               <div class="pill-filter-row" id="incReasonChips" style="margin-top:6px">
                 ${["Thời tiết xấu", "Điểm đến đóng cửa", "Ùn tắc giao thông", "Khách đổi lịch trình"].map(r => `<button type="button" class="cat-pill" data-reason="${esc(r)}">${esc(r)}</button>`).join("")}
@@ -1456,15 +1453,12 @@ async function openIncidentModal(maLT, onUpdated = null, draftCtx = null) {
           </div>
         </div>
         <div>
-          <div id="incHint" style="font-size:12.5px;font-weight:700;color:var(--amber-600);margin-bottom:8px">Chọn điểm đến thay thế (chưa có trong lịch trình):</div>
+          <div id="incHint" style="font-size:12.5px;font-weight:700;color:var(--amber-600);margin-bottom:8px">Chọn điểm đến thay thế phù hợp:</div>
           <div class="table-wrap" style="max-height:310px">
             <table class="data-table">
-              <thead><tr><th>Mã</th><th>Điểm thay thế đề xuất</th><th>Loại hình</th><th>Giá vé</th><th>Cách (km)</th><th>Khung giờ</th></tr></thead>
+              <thead><tr><th>Mã</th><th>Điểm thay thế đề xuất</th><th>Loại hình</th><th>Giá vé</th><th>Khoảng cách</th><th>Khung giờ</th></tr></thead>
               <tbody id="incCandTb"></tbody>
             </table>
-          </div>
-          <div style="margin-top:7px;font-size:11.5px;color:var(--text-subtle)">
-            <b>SPEC v9 (ChiTietLichTrinh 8 cột):</b> Chọn <b>Đổi sang điểm thay thế</b> sẽ hoán đổi trực tiếp chặng cũ sang <code>MaDDDVThayThe</code> (giữ nguyên số lượng vé <code>SoLuongVeDDDV</code>) hoặc chọn <b>Hủy / Bỏ chặng</b> để xóa chặng gặp sự cố và tái tối ưu toàn tuyến.
           </div>
         </div>
       </div>`,
@@ -1677,13 +1671,13 @@ registerView("stats", async () => {
 
   renderShell(
     {
-      title: "Trung tâm Báo cáo – Thống kê quản trị (TK01–TK06)",
-      sub: "6 chỉ tiêu phân tích chuẩn 11 bảng ERD với biểu đồ SVG tương tác (Cột / Thanh / Donut), xuất CSV Excel & In A4"
+      title: "Trung tâm Báo cáo – Thống kê quản trị",
+      sub: "6 chỉ tiêu phân tích kết hợp biểu đồ trực quan, xuất tệp CSV và in ấn"
     },
     `<div class="dash-container">
       <div class="card" style="margin-bottom:14px">
         <div class="card-title">
-          <span class="card-title-left">${ico("sliders", 16)} Chọn 1 trong 6 chỉ tiêu thống kê (TK01–TK06) &amp; tham số lọc</span>
+          <span class="card-title-left">${ico("sliders", 16)} Chọn chỉ tiêu thống kê &amp; bộ lọc thời gian</span>
         </div>
         <div class="pill-filter-row" id="stCodePills" style="margin-bottom:10px">
           ${indicators.map(([c, t], idx) => `<button type="button" class="cat-pill ${idx === 0 ? "active" : ""}" data-code="${c}" title="${esc(t)}">${c}</button>`).join("")}
@@ -1705,7 +1699,7 @@ registerView("stats", async () => {
       <!-- Interactive SVG Chart Panel -->
       <div class="card" style="margin-bottom:14px">
         <div class="card-title">
-          <span class="card-title-left">${ico("chart", 16)} Biểu đồ phân tích trực quan (SVG)</span>
+          <span class="card-title-left">${ico("chart", 16)} Biểu đồ phân tích trực quan</span>
           <div class="tab-bar" id="stChartToggle" style="margin-bottom:0">
             <button type="button" class="tab-btn active" data-orient="vertical">Cột dọc</button>
             <button type="button" class="tab-btn" data-orient="horizontal">Thanh ngang</button>

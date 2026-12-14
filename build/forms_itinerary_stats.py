@@ -41,7 +41,7 @@ def build_subChiTietLichTrinh(a):
                label="Trạng thái", lw=0, locked=True, col_width=2.1)
     fb.textbox("GhiChu", 24.7, 0.2, 4.0,
                source='="Vé: " & Nz([SoLuongVeDDDV],1) & " (" & Format(Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0),"#,##0") & "đ)" & IIf(IsNull([MaDVDK]),""," | DV: " & Nz(DLookup("TenDVDK","DVDiKem","MaDVDK=\'" & [MaDVDK] & "\'"),"") & " x" & Nz([SoLuongDVDK],0))',
-               label="Ghi chú (tính động)", lw=0, locked=True, col_width=4.2)
+               label="Ghi chú", lw=0, locked=True, col_width=4.2)
 
     code = r'''
 Private Sub MaDDDV_BeforeUpdate(Cancel As Integer)
@@ -1151,21 +1151,21 @@ Public Sub ChayThongKe()
 
     Select Case bc
         Case "TK01"
-            Me!lblMoTaBC.Caption = "TK01: Điểm đến dịch vụ theo Loại điểm đến && Xã/Phường (Count, Avg Giá vé)"
+            Me!lblMoTaBC.Caption = "TK01: Điểm đến dịch vụ theo Loại điểm đến && Xã/Phường"
             sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], x.TenXP AS [Xã / Phường], Count(d.MaDDDV) AS [Số điểm đến], Format(Avg(Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Giá vé TB] " & _
                   "FROM (DiemDenDichVu d INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP " & _
                   "GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV, x.TenXP ORDER BY Count(d.MaDDDV) DESC, l.TenLoaiDDDV, x.TenXP"
             cols = 5: w = "2.2;6.8;5.0;3.8;4.7"
 
         Case "TK02"
-            Me!lblMoTaBC.Caption = "TK02: Đối tác dịch vụ đi kèm theo Loại dịch vụ && Xã/Phường (Count, Avg ChiPhi)"
+            Me!lblMoTaBC.Caption = "TK02: Đối tác dịch vụ đi kèm theo Loại dịch vụ && Xã/Phường"
             sql = "SELECT l.MaLoaiDVDK AS [Mã loại], l.TenLoaiDVDK AS [Loại dịch vụ đi kèm], x.TenXP AS [Xã / Phường], Count(dv.MaDVDK) AS [Số đối tác], Format(Avg(l.ChiPhi),'#,##0') & ' đ' AS [Đơn giá chuẩn] " & _
                   "FROM (DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK) INNER JOIN XaPhuong x ON dv.MaXP=x.MaXP " & _
                   "GROUP BY l.MaLoaiDVDK, l.TenLoaiDVDK, x.TenXP ORDER BY Count(dv.MaDVDK) DESC, l.TenLoaiDVDK, x.TenXP"
             cols = 5: w = "2.2;6.8;5.0;3.8;4.7"
 
         Case "TK03"
-            Me!lblMoTaBC.Caption = "TK03: Lượt lập Lịch trình && tổng quãng đường theo Nhân viên (" & Format(tu, "dd/mm/yyyy") & " - " & Format(den, "dd/mm/yyyy") & ")"
+            Me!lblMoTaBC.Caption = "TK03: Lượt lập Lịch trình && tổng quãng đường theo Nhân viên " & Format(tu, "dd/mm/yyyy") & " - " & Format(den, "dd/mm/yyyy")
             sql = "SELECT Year(lt.NgayBD) AS [Năm], nv.MaNV AS [Mã NV], nv.HoNV & ' ' & nv.TenNV AS [Nhân viên phụ trách], lnv.TenLoaiNV AS [Chức vụ], Count(lt.MaLT) AS [Số lịch trình], Format(Sum(Nz(lt.QuangDuong,0)),'0.00') & ' km' AS [Tổng quãng đường] " & _
                   "FROM (LichTrinh lt INNER JOIN NhanVien nv ON lt.MaNV=nv.MaNV) INNER JOIN LoaiNV lnv ON nv.MaLoaiNV=lnv.MaLoaiNV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
@@ -1173,7 +1173,7 @@ Public Sub ChayThongKe()
             cols = 6: w = "2.0;2.0;5.5;4.8;3.5;4.8"
 
         Case "TK04"
-            Me!lblMoTaBC.Caption = "TK04: Tần suất ghé thăm Điểm đến && Tổng số vé dự kiến (Sum(SoLuongVeDDDV))"
+            Me!lblMoTaBC.Caption = "TK04: Tần suất ghé thăm Điểm đến && Tổng số vé dự kiến"
             sql = "SELECT d.MaDDDV AS [Mã], d.TenDDDV AS [Tên điểm đến], l.TenLoaiDDDV AS [Loại hình], Count(c.MaLT) AS [Tổng lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Sum(IIf(c.GioDen Is Not Null And c.NgayThamQuan<Date(),1,0)) AS [Đã đi] " & _
                   "FROM ((ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT) INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
@@ -1181,7 +1181,7 @@ Public Sub ChayThongKe()
             cols = 6: w = "1.8;7.5;4.8;2.8;2.8;3.0"
 
         Case "TK05"
-            Me!lblMoTaBC.Caption = "TK05: Cơ cấu Khách hàng theo Hạng thành viên (LoaiKH) && Giới tính"
+            Me!lblMoTaBC.Caption = "TK05: Cơ cấu Khách hàng theo Hạng thành viên && Giới tính"
             sql = "SELECT l.MaLoaiKH AS [Mã hạng], l.TenLoaiKH AS [Hạng thành viên], Nz(k.GioiTinh,'Chưa rõ') AS [Giới tính], Count(k.MaKH) AS [Số khách hàng] " & _
                   "FROM KhachHang k INNER JOIN LoaiKH l ON k.MaLoaiKH=l.MaLoaiKH " & _
                   "GROUP BY l.MaLoaiKH, l.TenLoaiKH, Nz(k.GioiTinh,'Chưa rõ') ORDER BY Count(k.MaKH) DESC, l.MaLoaiKH"

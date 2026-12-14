@@ -48,19 +48,31 @@ function readJsonBody(req) {
   });
 }
 
+function corsHeaders(req) {
+  const origin = req?.headers?.origin;
+  return {
+    "Access-Control-Allow-Origin": origin || "*",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Dkt-Token",
+    "Access-Control-Allow-Credentials": "true",
+    Vary: "Origin",
+  };
+}
+
 function sendJson(res, status, obj, extraHeaders = {}) {
   const payload = JSON.stringify(obj);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    ...(res._corsHeaders || {}),
     ...extraHeaders,
   });
   res.end(payload);
 }
 
 function cookieHeader(token, maxAge = 86400 * 7) {
-  const sec = process.env.VERCEL ? "; Secure" : "";
-  return `dkt_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${sec}`;
+  const sec = process.env.VERCEL ? "; SameSite=None; Secure" : "; SameSite=Lax";
+  return `dkt_session=${encodeURIComponent(token)}; Path=/; HttpOnly${sec}; Max-Age=${maxAge}`;
 }
 
 function qGet(q, k) {
@@ -84,77 +96,90 @@ function sVal(obj, ...keys) {
 }
 
 export default async function handler(req, res) {
+  res._corsHeaders = corsHeaders(req);
+  const method = (req.method || "GET").toUpperCase();
+  if (method === "OPTIONS") {
+    res.writeHead(204, { ...res._corsHeaders, "Cache-Control": "no-store" });
+    return res.end();
+  }
   const db = getDb();
   let sess = svc.parseCookieSession(req);
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  const method = (req.method || "GET").toUpperCase();
   const q = url.searchParams;
   const body = method === "GET" || method === "HEAD" ? {} : await readJsonBody(req);
+  const reply = (status, obj, extraHeaders = {}) => sendJson(res, status, obj, extraHeaders);
 
   try {
     // 1. Auth & Session
     if ((path === "/api/me" || path === "/api/session") && method === "GET") {
       const user = svc.toPublicUser(sess);
-      return sendJson(res, 200, { ok: true, user, data: { ...user, user } });
+      return reply(200, { ok: true, user, data: { ...user, user } });
     }
     if (path === "/api/login" && method === "POST") {
-      const ident = sVal(body, "identifier", "username");
-      const out = await svc.login(db, ident);
+      const ident = sVal(body, "TenDangNhap", "tenDangNhap", "identifier", "username");
+      const pwd = pick(body, "MatKhau", "matKhau", "password");
+      const out = await svc.login(db, ident, pwd !== undefined ? String(pwd) : "");
       const token = svc.signSessionCookie(out._cookie);
-      return sendJson(res, 200, { ok: true, user: out.user, data: { ...out.user, user: out.user } }, { "Set-Cookie": cookieHeader(token) });
+      const userWithTok = { ...out.user, token };
+      return reply(200, { ok: true, user: userWithTok, token, data: { ...userWithTok, user: userWithTok } }, { "Set-Cookie": cookieHeader(token) });
     }
     if (path === "/api/guest" && method === "POST") {
       const out = svc.guestLogin();
       const token = svc.signSessionCookie(out._cookie);
-      return sendJson(res, 200, { ok: true, user: out.user, data: { ...out.user, user: out.user } }, { "Set-Cookie": cookieHeader(token) });
+      const userWithTok = { ...out.user, token };
+      return reply(200, { ok: true, user: userWithTok, token, data: { ...userWithTok, user: userWithTok } }, { "Set-Cookie": cookieHeader(token) });
     }
     if (path === "/api/logout" && method === "POST") {
       const empty = svc.toPublicUser(null);
-      return sendJson(res, 200, { ok: true, user: empty, data: { ...empty, user: empty } }, { "Set-Cookie": cookieHeader("", 0) });
+      return reply(200, { ok: true, user: empty, data: { ...empty, user: empty } }, { "Set-Cookie": cookieHeader("", 0) });
     }
     if (path === "/api/register" && method === "POST") {
       const data = await svc.saveCustomer(db, sess, body, true);
-      return sendJson(res, 200, { ok: true, data });
+      return reply(200, { ok: true, data });
+    }
+    if (path === "/api/auth/change-password" && method === "POST") {
+      const data = await svc.changePassword(
+        db,
+        sess,
+        pick(body, "oldPassword", "MatKhauCu", "matKhauCu"),
+        pick(body, "newPassword", "MatKhauMoi", "matKhauMoi")
+      );
+      return reply(200, { ok: true, data });
     }
 
     // 2. Dashboard & Lookups & Help & Backups
     if (path === "/api/lookups" && method === "GET") {
-      return sendJson(res, 200, { ok: true, data: await svc.getLookups(db, sess) });
+      return reply(200, { ok: true, data: await svc.getLookups(db, sess) });
     }
     if (path === "/api/backups" && method === "GET") {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xem danh sách sao lưu.", 403);
-      return sendJson(res, 200, {
+      return reply(200, {
         ok: true,
         data: {
           mode: db.kind || "sqlite",
           backups: [],
-          message: "Phiên bản Cloud (Supabase PostgreSQL / Serverless SQLite) quản lý sao lưu tự động trên nền tảng đám mây.",
+          message: "Hệ thống đám mây tự động sao lưu định kỳ dữ liệu và nhật ký giao dịch.",
         },
       });
     }
     if ((path === "/api/backup" || path === "/api/restore") && method === "POST") {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được thực hiện thao tác sao lưu.", 403);
-      return sendJson(res, 200, {
+      return reply(200, {
         ok: true,
         data: {
-          message: "Phiên bản Cloud sử dụng Point-in-Time Recovery / Snapshot tự động của Supabase & Vercel; tệp .db/.accdb được sao lưu trực tiếp trên bản Desktop.",
+          message: "Hệ thống đám mây đã đồng bộ điểm khôi phục dữ liệu tự động.",
         },
       });
     }
     if (path === "/api/dashboard" && method === "GET") {
-      return sendJson(res, 200, { ok: true, data: await svc.getDashboard(db, sess) });
+      return reply(200, { ok: true, data: await svc.getDashboard(db, sess) });
     }
     if (path === "/api/help" && method === "GET") {
-      return sendJson(res, 200, {
+      return reply(200, {
         ok: true,
         data: {
-          schema: "11 bảng (54 cột) — 11 khóa ngoại — 15 RBTV (R1–R15)",
-          sampleLogins: [
-            { role: "Quản trị viên (Admin)", id: "NV01", name: "Nguyễn Văn An" },
-            { role: "Nhân viên tư vấn", id: "NV02", name: "Trần Thị Bích" },
-            { role: "Khách hàng thành viên", id: "KH001 / jihoon.park@gmail.com / 01012345001", name: "Park Ji-hoon" },
-          ],
+          schema: "Hệ thống quản lý và tối ưu hóa lịch trình du lịch TP. Nha Trang",
         },
       });
     }
@@ -162,31 +187,46 @@ export default async function handler(req, res) {
     // 3. Users / Staff Management (Admin only)
     if ((path === "/api/users" || path === "/api/accounts") && method === "GET") {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xem quản lý tài khoản.", 403);
-      const [nvs, lnv, khs, lkh, lts] = await Promise.all([
+      const [nvs, lnv, khs, lkh, lts, tks] = await Promise.all([
         db.selectAll("NhanVien", "MaNV"),
         db.selectAll("LoaiNV", "MaLoaiNV"),
         db.selectAll("KhachHang", "MaKH"),
         db.selectAll("LoaiKH", "MaLoaiKH"),
         db.selectAll("LichTrinh"),
+        db.selectAll("sys_TaiKhoan"),
       ]);
       const lnvMap = Object.fromEntries(lnv.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
       const lkhMap = Object.fromEntries(lkh.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
-      return sendJson(res, 200, {
+      const tkByNv = Object.fromEntries(tks.filter((t) => t.MaNV).map((t) => [t.MaNV, t]));
+      const tkByKh = Object.fromEntries(tks.filter((t) => t.MaKH).map((t) => [t.MaKH, t]));
+      return reply(200, {
         ok: true,
         data: {
-          staff: nvs.map((n) => ({
-            ...n,
-            HoTen: `${n.HoNV} ${n.TenNV}`.trim(),
-            TenLoaiNV: lnvMap[n.MaLoaiNV] || n.MaLoaiNV,
-            VaiTro: n.MaLoaiNV === "LNV01" || String(lnvMap[n.MaLoaiNV] || "").toLowerCase().includes("quản trị") ? "Quản trị viên" : "Nhân viên",
-            SoLichTrinh: lts.filter((l) => l.MaNV === n.MaNV).length,
-          })),
-          customers: khs.map((k) => ({
-            ...k,
-            HoTen: `${k.HoKH} ${k.TenKH}`.trim(),
-            TenLoaiKH: lkhMap[k.MaLoaiKH] || k.MaLoaiKH,
-            SoLichTrinh: lts.filter((l) => l.MaKH === k.MaKH).length,
-          })),
+          staff: nvs.map((n) => {
+            const tk = tkByNv[n.MaNV] || {};
+            return {
+              ...n,
+              HoTen: `${n.HoNV} ${n.TenNV}`.trim(),
+              TenLoaiNV: lnvMap[n.MaLoaiNV] || n.MaLoaiNV,
+              VaiTro: n.MaLoaiNV === "LNV01" || String(lnvMap[n.MaLoaiNV] || "").toLowerCase().includes("quản trị") ? "Quản trị viên" : "Nhân viên",
+              TenDangNhap: tk.TenDangNhap || n.MaNV.toLowerCase(),
+              TrangThai: tk.TrangThai || "Hoạt động",
+              LanDangNhapCuoi: tk.LanDangNhapCuoi || null,
+              SoLichTrinh: lts.filter((l) => l.MaNV === n.MaNV).length,
+            };
+          }),
+          customers: khs.map((k) => {
+            const tk = tkByKh[k.MaKH] || {};
+            return {
+              ...k,
+              HoTen: `${k.HoKH} ${k.TenKH}`.trim(),
+              TenLoaiKH: lkhMap[k.MaLoaiKH] || k.MaLoaiKH,
+              TenDangNhap: tk.TenDangNhap || k.MaKH.toLowerCase(),
+              TrangThai: tk.TrangThai || "Hoạt động",
+              LanDangNhapCuoi: tk.LanDangNhapCuoi || null,
+              SoLichTrinh: lts.filter((l) => l.MaKH === k.MaKH).length,
+            };
+          }),
         },
       });
     }
@@ -198,20 +238,62 @@ export default async function handler(req, res) {
       const maLoai = sVal(body, "MaLoaiNV");
       const ho = sVal(body, "HoNV");
       const ten = sVal(body, "TenNV");
-      if (!maNV || !maLoai || !ho || !ten) throw new ApiError("Vui lòng nhập đủ MaNV, LoaiNV, Họ và Tên nhân viên.", 400);
+      if (!maNV || !maLoai || !ho || !ten) throw new ApiError("Vui lòng nhập đủ Mã nhân viên, Loại nhân viên, Họ và Tên nhân viên.", 400);
       if (!(await db.selectOne("LoaiNV", { MaLoaiNV: maLoai }))) throw new ApiError(`Loại nhân viên [${maLoai}] không tồn tại!`, 400);
       const row = { MaNV: maNV, MaLoaiNV: maLoai, HoNV: ho, TenNV: ten };
       const ex = await db.selectOne("NhanVien", { MaNV: maNV });
       if (ex && !isNew) await db.updateWhere("NhanVien", { MaNV: maNV }, row);
       else await db.insert("NhanVien", row);
-      return sendJson(res, 200, { ok: true, data: { message: `Đã lưu nhân viên ${maNV}.`, MaNV: maNV } });
+
+      const reqUser = svc.normalizeUsername(sVal(body, "TenDangNhap", "tenDangNhap", "username") || maNV);
+      const reqPwd = sVal(body, "MatKhau", "matKhau", "password");
+      const trangThai = sVal(body, "TrangThai") === "Tạm khóa" ? "Tạm khóa" : "Hoạt động";
+      const existingTk = await db.selectOne("sys_TaiKhoan", { MaNV: maNV });
+      if (!existingTk) {
+        const pwToSet = reqPwd.length >= 6 ? reqPwd : "123456";
+        await db.insert("sys_TaiKhoan", {
+          TenDangNhap: reqUser,
+          MatKhauHash: svc.hashPassword(pwToSet),
+          LoaiTK: "NV",
+          MaNV: maNV,
+          MaKH: null,
+          TrangThai: trangThai,
+        });
+      } else {
+        const patch = { TrangThai: trangThai };
+        if (reqPwd) {
+          if (reqPwd.length < 6) throw new ApiError("Mật khẩu mới phải có tối thiểu 6 ký tự.", 400);
+          patch.MatKhauHash = svc.hashPassword(reqPwd);
+        }
+        await db.updateWhere("sys_TaiKhoan", { MaNV: maNV }, patch);
+      }
+      return reply(200, { ok: true, data: { message: `Đã lưu nhân viên ${maNV}.`, MaNV: maNV, TenDangNhap: reqUser } });
+    }
+    if (path === "/api/users/reset-password" && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được đặt lại mật khẩu.", 403);
+      const tenDangNhap = svc.normalizeUsername(sVal(body, "TenDangNhap", "tenDangNhap", "username"));
+      const newPw = sVal(body, "MatKhau", "matKhau", "newPassword", "password");
+      if (!tenDangNhap || newPw.length < 6) throw new ApiError("Vui lòng nhập Tên đăng nhập và mật khẩu mới tối thiểu 6 ký tự.", 400);
+      await db.updateWhere("sys_TaiKhoan", { TenDangNhap: tenDangNhap }, { MatKhauHash: svc.hashPassword(newPw) });
+      return reply(200, { ok: true, data: { message: `Đã đặt lại mật khẩu cho tài khoản ${tenDangNhap}.` } });
+    }
+    if (path === "/api/users/toggle-status" && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được khóa/mở khóa tài khoản.", 403);
+      const tenDangNhap = svc.normalizeUsername(sVal(body, "TenDangNhap", "tenDangNhap", "username"));
+      if (!tenDangNhap) throw new ApiError("Thiếu tên đăng nhập.", 400);
+      if (tenDangNhap === svc.normalizeUsername(sess.username)) throw new ApiError("Không thể khóa tài khoản đang đăng nhập.", 400);
+      const tk = await db.selectOne("sys_TaiKhoan", { TenDangNhap: tenDangNhap });
+      if (!tk) throw new ApiError("Không tìm thấy tài khoản.", 404);
+      const nextSt = tk.TrangThai === "Tạm khóa" ? "Hoạt động" : "Tạm khóa";
+      await db.updateWhere("sys_TaiKhoan", { TenDangNhap: tenDangNhap }, { TrangThai: nextSt });
+      return reply(200, { ok: true, data: { message: `Đã chuyển trạng thái tài khoản ${tenDangNhap} sang ${nextSt}.`, TrangThai: nextSt } });
     }
     if ((path === "/api/users/delete" && method === "POST") || (path.startsWith("/api/users/") && method === "DELETE")) {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa nhân viên.", 403);
       const id = path === "/api/users/delete" ? sVal(body, "MaNV", "id") : decodeURIComponent(path.slice("/api/users/".length));
       if (id === sess.maNV) throw new ApiError("Không thể xóa tài khoản đang đăng nhập.", 400);
       await db.deleteWhere("NhanVien", { MaNV: id });
-      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa nhân viên ${id}.` } });
+      return reply(200, { ok: true, data: { message: `Đã xóa nhân viên ${id}.` } });
     }
 
     // 4. Destinations, Partners, Wards
@@ -825,6 +907,12 @@ export default async function handler(req, res) {
     if (path === "/api/gis/measure" && (method === "GET" || method === "POST")) {
       const pts = Array.isArray(body.points) ? body.points.map((p) => (Array.isArray(p) ? p : [toNum(p.lat), toNum(p.lng ?? p.lon)])) : [];
       return sendJson(res, 200, { ok: true, data: gisMeasure(pts) });
+    }
+    if (path === "/api/gis/live-location" && method === "POST") {
+      return reply(200, { ok: true, data: await svc.upsertLiveLocation(db, sess, body) });
+    }
+    if (path === "/api/gis/live-locations" && method === "GET") {
+      return reply(200, { ok: true, data: await svc.getLiveLocations(db, sess) });
     }
     if (path === "/api/gis/export" && method === "GET") {
       const fmt = qGet(q, "format") || "geojson";

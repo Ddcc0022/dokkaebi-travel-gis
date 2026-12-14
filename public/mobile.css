@@ -714,9 +714,7 @@
     z-index: 460;
     padding: 6px;
     border-radius: 14px;
-    background: rgba(15, 41, 66, 0.92);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(15, 41, 66, 0.96);
     box-shadow: 0 8px 24px rgba(7, 25, 47, 0.35);
     border: 1px solid rgba(56, 189, 248, 0.28);
   }

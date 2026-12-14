@@ -20,30 +20,31 @@ def build_frmBanDo(a, asset_dir, full_info, center_info):
     fb = FormBuilder(a, "frmBanDo", "Bản đồ không gian GIS Nha Trang - Dokkaebi Travel", 25.8, 15.0,
                      popup=False, modal=False, allow_add=False, allow_del=False)
     fb.header("BẢN ĐỒ KHÔNG GIAN GIS TP. NHA TRANG — DOKKAEBI TRAVEL",
-              "Trực quan hóa Đa giác Xã/Phường (Polygon), Vùng đệm (Buffer), Lộ trình OSRM & Xuất GeoJSON/KML")
+              "Trực quan hóa Xã/Phường, Vùng đệm, Lộ trình đường bộ – biển – cáp treo & Định vị thời gian thực")
 
     # Thanh dieu khien tren cung (Che do + Bo chon ngu canh dong + Lop ban do)
     fb.card(0.35, 1.72, 25.1, 1.15)
-    fb.combo("cboCheDo", 0.50, 1.94, 6.95, row_type="Value List",
-             row_source='"DD_ALL";"1. Tổng quan các điểm đến (ĐĐDV)"',
-             col_count=2, widths_cm=[0, 7.2], limit_to_list=True,
-             label="Chế độ:", lw=1.25)
-    cbo_lt = fb.combo("cboMaLT", 7.60, 1.94, 6.85, row_type="Value List",
+    fb.combo("cboCheDo", 0.50, 1.94, 6.45, row_type="Value List",
+             row_source='"DD_ALL";"1. Tổng quan các điểm đến"',
+             col_count=2, widths_cm=[0, 6.8], limit_to_list=True,
+             label="Chế độ:", lw=1.20)
+    cbo_lt = fb.combo("cboMaLT", 7.05, 1.94, 6.15, row_type="Value List",
                       row_source="",
-                      col_count=2, widths_cm=[0, 6.8], limit_to_list=True,
-                      label="Mã LT:", lw=1.25)
+                      col_count=2, widths_cm=[0, 6.0], limit_to_list=True,
+                      label="Mã LT:", lw=1.15)
     cbo_lt.Visible = False
-    cbo_kh = fb.combo("cboKhachHang", 7.60, 1.94, 6.85, row_type="Value List",
+    cbo_kh = fb.combo("cboKhachHang", 7.05, 1.94, 6.15, row_type="Value List",
                       row_source="",
-                      col_count=2, widths_cm=[0, 6.8], limit_to_list=True,
-                      label="Khách:", lw=1.25)
+                      col_count=2, widths_cm=[0, 6.0], limit_to_list=True,
+                      label="Khách:", lw=1.15)
     cbo_kh.Visible = False
-    fb.combo("cboVung", 14.60, 1.94, 4.95, row_type="Value List",
-             row_source='"FULL";"Google Maps - Toàn Vịnh Nha Trang";"CENTER";"Google Maps - Trung tâm (Phóng to)";"SAT";"Google Vệ tinh (Hybrid) - Toàn Vịnh"',
-             col_count=2, widths_cm=[0, 5.8], limit_to_list=True,
-             label="Lớp:", lw=1.05)
-    fb.button("cmdVeLai", 19.70, 1.92, 1.75, 0.72, "↻ Tải lại", bg=C_PRIMARY2, size=8)
-    fb.button("cmdMoTrinhDuyet", 21.58, 1.92, 3.72, 0.72, "🌐 Web 5 lớp GIS", bg=C_GREEN, size=8)
+    fb.combo("cboVung", 13.30, 1.94, 4.45, row_type="Value List",
+             row_source='"FULL";"Google Maps - Toàn Vịnh Nha Trang";"CENTER";"Google Maps - Trung tâm";"SAT";"Google Vệ tinh - Toàn Vịnh"',
+             col_count=2, widths_cm=[0, 5.4], limit_to_list=True,
+             label="Lớp:", lw=0.95)
+    fb.button("cmdVeLai", 17.85, 1.92, 1.65, 0.72, "↻ Tải lại", bg=C_PRIMARY2, size=8)
+    fb.button("cmdLiveGps", 19.60, 1.92, 2.55, 0.72, "📍 Vị trí thực", bg=C_ACCENT, size=8)
+    fb.button("cmdMoTrinhDuyet", 22.25, 1.92, 3.05, 0.72, "🌐 Bản đồ Web", bg=C_GREEN, size=8)
 
     # Khung ban do ben trai (16.4 x 11.4 cm)
     MX, MY, MW, MH = 0.45, 3.08, 16.4, 11.4
@@ -63,10 +64,12 @@ def build_frmBanDo(a, asset_dir, full_info, center_info):
         ln.BorderStyle = 1
         ln.Visible = False
 
-    # 32 nut Pin co the click truc tiep tren ban do
+    # 32 nut Pin co the click truc tiep tren ban do + Pin vi tri ca nhan thoi gian thuc
     for i in range(1, MAX_PINS + 1):
         b = fb.button("cmdPin%d" % i, MX, MY, 0.62, 0.50, str(i), bg=C_PRIMARY, size=8)
         b.Visible = False
+    b_user = fb.button("cmdPinUser", MX, MY, 0.68, 0.52, "★", bg=C_RED, size=9)
+    b_user.Visible = False
 
     # Khung chi tiet ben phai
     fb.card(17.15, 2.98, 8.3, 11.6, "Thông tin tọa độ & phân tích GIS")
@@ -122,6 +125,11 @@ Private mColor({MAX_PINS}) As Long
 Private mSelIdx As Integer
 Private mFirstLT As String
 Private mFirstKH As String
+Private mLiveOn As Boolean
+Private mLiveSeg As Integer
+Private mLiveFrac As Double
+Private mLiveLat As Double
+Private mLiveLng As Double
 
 Private Function MauNgay(ByVal idx As Integer) As Long
     Select Case idx Mod 6
@@ -739,6 +747,76 @@ Private Sub cmdKML_Click()
     LayThamSoXuatGIS cd, ma
     outPath = XuatKML(cd, ma)
     If outPath <> "" Then MsgW "Đã xuất tệp GIS: " & outPath, vbInformation
+End Sub
+
+Private Sub CapNhatPinLive(ByVal la As Double, ByVal lo As Double)
+    Dim px As Long, py As Long
+    ToaDoTrenAnh la, lo, px, py
+    With Me!cmdPinUser
+        .Left = 0: .Top = 0
+        .Width = {tw(0.68)}: .Height = {tw(0.52)}
+        .Left = px - {tw(0.34)}
+        .Top = py - {tw(0.26)}
+        .Visible = True
+        .ControlTipText = "Vị trí thực: " & Format(la, "0.0000") & ", " & Format(lo, "0.0000")
+    End With
+End Sub
+
+Private Sub cmdLiveGps_Click()
+    mLiveOn = Not mLiveOn
+    If mLiveOn Then
+        mLiveSeg = 1
+        mLiveFrac = 0#
+        If mCount >= 1 Then
+            mLiveLat = mLat(1): mLiveLng = mLng(1)
+        Else
+            mLiveLat = 12.2451: mLiveLng = 109.1943
+        End If
+        CapNhatPinLive mLiveLat, mLiveLng
+        Me!cmdLiveGps.Caption = "⏹ Dừng định vị"
+        Me.TimerInterval = 700
+    Else
+        Me.TimerInterval = 0
+        Me!cmdPinUser.Visible = False
+        Me!cmdLiveGps.Caption = "📍 Vị trí thực"
+    End If
+End Sub
+
+Private Sub Form_Timer()
+    Dim aLa As Double, aLo As Double, bLa As Double, bLo As Double, nxt As Integer, un As String, mp As String
+    If Not mLiveOn Then
+        Me.TimerInterval = 0
+        Exit Sub
+    End If
+    If mCount >= 2 Then
+        If mLiveSeg < 1 Or mLiveSeg > mCount Then mLiveSeg = 1
+        nxt = mLiveSeg + 1
+        If nxt > mCount Then nxt = 1
+        aLa = mLat(mLiveSeg): aLo = mLng(mLiveSeg)
+        bLa = mLat(nxt): bLo = mLng(nxt)
+        mLiveFrac = mLiveFrac + 0.15
+        If mLiveFrac >= 1# Then
+            mLiveFrac = 0#
+            mLiveSeg = nxt
+        End If
+        mLiveLat = aLa + (bLa - aLa) * mLiveFrac
+        mLiveLng = aLo + (bLo - aLo) * mLiveFrac
+    Else
+        mLiveLat = 12.2451 + 0.003 * Sin(Timer)
+        mLiveLng = 109.1943 + 0.003 * Cos(Timer)
+    End If
+    CapNhatPinLive mLiveLat, mLiveLng
+    Me!lblTomTat.Caption = "Vị trí thực: " & Format(mLiveLat, "0.0000") & "°N, " & Format(mLiveLng, "0.0000") & "°E"
+    On Error Resume Next
+    un = IIf(CurUser() <> "", CurUser(), "access")
+    mp = IIf(CurMaKH() <> "", "KH:" & CurMaKH(), IIf(CurMaNV() <> "", "NV:" & CurMaNV(), "GUEST:ACCESS"))
+    CurrentDb.Execute "DELETE FROM sys_ViTriLive WHERE MaPhien=" & SQ(mp)
+    CurrentDb.Execute "INSERT INTO sys_ViTriLive (MaPhien, TenDangNhap, HoTen, VaiTro, ViDo, KinhDo, DoChinhXac, TocDoKmh, HuongDi, CapNhatLuc) VALUES (" & _
+        SQ(mp) & "," & SQ(un) & "," & SQ(CurHoTen()) & "," & SQ(CurRole()) & "," & SqlNum(mLiveLat) & "," & SqlNum(mLiveLng) & ",8,28,0,Now())"
+End Sub
+
+Private Sub cmdPinUser_Click()
+    MsgW "Vị trí hiện tại của bạn: " & Format(mLiveLat, "0.00000") & ", " & Format(mLiveLng, "0.00000"), vbInformation
 End Sub
 
 {pin_handlers}

@@ -1,0 +1,60 @@
+name: Build Dokkaebi Travel Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'public/**'
+      - 'android/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & sync Capacitor Android
+        run: |
+          npm install --no-audit --no-fund
+          npx cap sync android
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Stage DokkaebiTravel.apk
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk DokkaebiTravel.apk
+          ls -lh DokkaebiTravel.apk
+
+      - name: Upload DokkaebiTravel.apk Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DokkaebiTravel-APK
+          path: DokkaebiTravel.apk
+          retention-days: 30

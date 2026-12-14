@@ -13,8 +13,8 @@ registerView("destinations", async (openMa = null) => {
 
   renderShell(
     {
-      title: "Quản lý Điểm đến dịch vụ (DiemDenDichVu)",
-      sub: "Quản trị điểm tham quan TP. Nha Trang: MaDDDV, TenDDDV, MaLoaiDDDV, MaXP, GioMo–GioDong, GiaVe (>=0) và WKT ShapeDDDV"
+      title: "Quản lý Điểm đến dịch vụ",
+      sub: "Quản trị điểm tham quan, khung giờ mở cửa, giá vé và tọa độ tại TP. Nha Trang"
     },
     `<div class="split-2">
       <div class="card">
@@ -25,7 +25,7 @@ registerView("destinations", async (openMa = null) => {
         <div class="filter-bar">
           <input id="ddTim" placeholder="Tìm mã / tên điểm đến..." style="flex:1;min-width:130px" />
           <select id="ddLocXP">
-            <option value="">(Tất cả Xã/Phường)</option>
+            <option value="">Tất cả Xã/Phường</option>
             ${(lu.xaPhuong || []).map(x => `<option value="${esc(x.MaXP)}">${esc(x.TenXP)}</option>`).join("")}
           </select>
         </div>
@@ -35,7 +35,7 @@ registerView("destinations", async (openMa = null) => {
         </div>
         <div class="table-wrap" style="max-height:430px">
           <table class="data-table">
-            <thead><tr><th>Mã</th><th>Tên điểm đến</th><th>Loại / TL</th><th>Phường/Xã</th><th>Giờ mở–đóng</th><th>Giá vé</th><th>Tọa độ (Point)</th></tr></thead>
+            <thead><tr><th>Mã</th><th>Tên điểm đến</th><th>Loại / Thời lượng</th><th>Phường/Xã</th><th>Giờ mở–đóng</th><th>Giá vé</th><th>Tọa độ</th></tr></thead>
             <tbody id="ddTbody"></tbody>
           </table>
         </div>
@@ -48,23 +48,23 @@ registerView("destinations", async (openMa = null) => {
 
       <div class="card">
         <div class="card-title">
-          <span class="card-title-left">${ico("edit", 16)} Chi tiết Điểm đến &amp; Hình học WKT (ShapeDDDV)</span>
+          <span class="card-title-left">${ico("edit", 16)} Chi tiết Điểm đến &amp; Tọa độ</span>
           <span class="badge badge-teal tabular" id="ddCoordBadge">Chưa có tọa độ</span>
         </div>
         <div class="form-grid">
-          <div class="field"><label>Mã điểm đến (MaDDDV *)</label><input id="ddMa" placeholder="VD: DD028" /></div>
-          <div class="field"><label>Loại hình (MaLoaiDDDV *)</label>
-            <select id="ddLoai">${(lu.loaiDDDV || []).map(l => `<option value="${esc(l.MaLoaiDDDV)}">${esc(l.TenLoaiDDDV)} (${l.ThoiLuongThamQuan || 60}p)</option>`).join("")}</select>
+          <div class="field"><label>Mã điểm đến *</label><input id="ddMa" placeholder="Tự động hoặc nhập mã" /></div>
+          <div class="field"><label>Loại hình *</label>
+            <select id="ddLoai">${(lu.loaiDDDV || []).map(l => `<option value="${esc(l.MaLoaiDDDV)}">${esc(l.TenLoaiDDDV)}</option>`).join("")}</select>
           </div>
-          <div class="field col-span-2"><label>Tên điểm đến (TenDDDV *)</label><input id="ddTen" placeholder="Nhập tên điểm tham quan / dịch vụ..." /></div>
-          <div class="field"><label>Xã / Phường (MaXP *)</label>
-            <select id="ddXP">${(lu.xaPhuong || []).map(x => `<option value="${esc(x.MaXP)}">${esc(x.MaXP)} — ${esc(x.TenXP)}</option>`).join("")}</select>
+          <div class="field col-span-2"><label>Tên điểm đến *</label><input id="ddTen" placeholder="Nhập tên điểm tham quan / dịch vụ..." /></div>
+          <div class="field"><label>Xã / Phường *</label>
+            <select id="ddXP">${(lu.xaPhuong || []).map(x => `<option value="${esc(x.MaXP)}">${esc(x.TenXP)}</option>`).join("")}</select>
           </div>
-          <div class="field"><label>Giá vé tham quan (GiaVe VNĐ &gt;= 0 *)</label><input id="ddGiaVe" type="number" min="0" step="1000" value="0" placeholder="0 = Miễn phí" /></div>
-          <div class="field"><label>Giờ mở cửa (GioMo *)</label><input id="ddGioMo" type="time" /></div>
-          <div class="field"><label>Giờ đóng cửa (GioDong *)</label><input id="ddGioDong" type="time" /></div>
+          <div class="field"><label>Giá vé tham quan (VNĐ) *</label><input id="ddGiaVe" type="number" min="0" step="1000" value="0" placeholder="0 = Miễn phí" /></div>
+          <div class="field"><label>Giờ mở cửa *</label><input id="ddGioMo" type="time" /></div>
+          <div class="field"><label>Giờ đóng cửa *</label><input id="ddGioDong" type="time" /></div>
           <div class="field col-span-2">
-            <label>Hình học điểm WKT — ShapeDDDV: <code>POINT(KinhDo ViDo)</code> (*)</label>
+            <label>Tọa độ điểm *</label>
             <input id="ddShape" placeholder="POINT(109.1925 12.2405)" />
           </div>
           <div class="field col-span-2">
@@ -307,16 +307,16 @@ registerView("lookup", async (openMa = null) => {
   renderShell(
     {
       title: "Tra cứu Điểm đến dịch vụ & Bản đồ GIS",
-      sub: "Lọc theo từ khóa, Loại điểm đến (MaLoaiDDDV), Xã/Phường (MaXP), khung giờ mở cửa và mở nhanh trên Bản đồ GIS"
+      sub: "Lọc theo từ khóa, loại điểm đến, xã/phường, khung giờ mở cửa và mở nhanh trên Bản đồ GIS"
     },
     `<div class="card" style="margin-bottom:14px">
       <div class="card-title">
         <span class="card-title-left">${ico("search", 16)} Bộ lọc tra cứu điểm đến</span>
       </div>
       <div class="filter-bar" style="margin-bottom:0">
-        <input id="tcKw" placeholder="Từ khóa (tên hoặc mã điểm đến)..." style="flex:1;min-width:190px" />
-        <select id="tcLoai"><option value="">(Tất cả loại hình)</option>${(lu.loaiDDDV || []).map(l => `<option value="${esc(l.MaLoaiDDDV)}">${esc(l.TenLoaiDDDV)} (${l.ThoiLuongThamQuan || 60}p)</option>`).join("")}</select>
-        <select id="tcXP"><option value="">(Tất cả Xã/Phường)</option>${(lu.xaPhuong || []).map(x => `<option value="${esc(x.MaXP)}">${esc(x.TenXP)}</option>`).join("")}</select>
+        <input id="tcKw" placeholder="Nhập tên hoặc mã điểm đến..." style="flex:1;min-width:190px" />
+        <select id="tcLoai"><option value="">Tất cả loại hình</option>${(lu.loaiDDDV || []).map(l => `<option value="${esc(l.MaLoaiDDDV)}">${esc(l.TenLoaiDDDV)}</option>`).join("")}</select>
+        <select id="tcXP"><option value="">Tất cả Xã/Phường</option>${(lu.xaPhuong || []).map(x => `<option value="${esc(x.MaXP)}">${esc(x.TenXP)}</option>`).join("")}</select>
         <label style="font-size:12px;font-weight:700;color:var(--text-muted)">Mở lúc:</label><input id="tcGio" type="time" />
         <button class="btn btn-primary" id="tcTim">${ico("search", 14)} Tìm</button>
         <button class="btn btn-outline" id="tcXoa">${ico("refresh", 14)} Xóa</button>
@@ -522,12 +522,12 @@ registerView("customers", async () => {
           <span class="badge badge-blue tabular" id="khCountBadge">0 KH</span>
         </div>
         <div class="filter-bar">
-          <input id="khTim" placeholder="Tìm MaKH, họ tên, SĐT, Gmail..." style="flex:1" />
-          <select id="khHang"><option value="">(Tất cả hạng)</option>${(lu.loaiKH || []).map(l => `<option value="${esc(l.MaLoaiKH)}">${esc(l.TenLoaiKH)}</option>`).join("")}</select>
+          <input id="khTim" placeholder="Tìm mã KH, họ tên, SĐT, Gmail..." style="flex:1" />
+          <select id="khHang"><option value="">Tất cả hạng</option>${(lu.loaiKH || []).map(l => `<option value="${esc(l.MaLoaiKH)}">${esc(l.TenLoaiKH)}</option>`).join("")}</select>
         </div>
         <div class="table-wrap" style="max-height:480px">
           <table class="data-table">
-            <thead><tr><th>Mã KH</th><th>Họ tên (HoTen)</th><th>Tuổi</th><th>Giới tính</th><th>Hạng TV</th><th>Số LT</th><th>SĐT</th></tr></thead>
+            <thead><tr><th>Mã KH</th><th>Họ tên</th><th>Tuổi</th><th>Giới tính</th><th>Hạng TV</th><th>Số LT</th><th>SĐT</th></tr></thead>
             <tbody id="khTbody"></tbody>
           </table>
         </div>
@@ -536,22 +536,22 @@ registerView("customers", async () => {
       <div style="display:flex;flex-direction:column;gap:14px">
         <div class="card">
           <div class="card-title">
-            <span class="card-title-left">${ico("user", 16)} ${isStaff ? "Thông tin hồ sơ khách hàng (KhachHang)" : "Thông tin hồ sơ cá nhân"}</span>
+            <span class="card-title-left">${ico("user", 16)} ${isStaff ? "Thông tin hồ sơ khách hàng" : "Thông tin hồ sơ cá nhân"}</span>
           </div>
           <div class="form-grid">
-            <div class="field"><label>Mã KH (MaKH *)</label><input id="khMa" placeholder="Tự sinh nếu để trống" /></div>
-            <div class="field"><label>Hạng thành viên (MaLoaiKH *)</label>
-              <select id="khLoai" ${isStaff ? "" : "disabled"}>${(lu.loaiKH || []).map(l => `<option value="${esc(l.MaLoaiKH)}">${esc(l.MaLoaiKH)} — ${esc(l.TenLoaiKH)}</option>`).join("")}</select>
+            <div class="field"><label>Mã khách hàng *</label><input id="khMa" placeholder="Tự sinh nếu để trống" /></div>
+            <div class="field"><label>Hạng thành viên *</label>
+              <select id="khLoai" ${isStaff ? "" : "disabled"}>${(lu.loaiKH || []).map(l => `<option value="${esc(l.MaLoaiKH)}">${esc(l.TenLoaiKH)}</option>`).join("")}</select>
             </div>
-            <div class="field"><label>Họ &amp; đệm (HoKH *)</label><input id="khHo" /></div>
-            <div class="field"><label>Tên (TenKH *)</label><input id="khTen" /></div>
-            <div class="field"><label>Ngày sinh (NgaySinh)</label><input id="khNS" type="date" /></div>
-            <div class="field"><label>Giới tính (GioiTinh *)</label>
+            <div class="field"><label>Họ &amp; đệm *</label><input id="khHo" /></div>
+            <div class="field"><label>Tên *</label><input id="khTen" /></div>
+            <div class="field"><label>Ngày sinh</label><input id="khNS" type="date" /></div>
+            <div class="field"><label>Giới tính *</label>
               <select id="khGT"><option value="Nam">Nam</option><option value="Nữ">Nữ</option><option value="Khác">Khác</option></select>
             </div>
-            <div class="field"><label>Điện thoại (SDT *)</label><input id="khSDT" /></div>
-            <div class="field"><label>Gmail (*)</label><input id="khGmail" type="email" /></div>
-            <div class="field col-span-2"><label>Địa chỉ (DiaChi)</label><input id="khDC" /></div>
+            <div class="field"><label>Điện thoại *</label><input id="khSDT" /></div>
+            <div class="field"><label>Gmail *</label><input id="khGmail" type="email" /></div>
+            <div class="field col-span-2"><label>Địa chỉ</label><input id="khDC" /></div>
           </div>
           <div class="action-row">
             ${isStaff ? `<button class="btn btn-teal" id="khThem">${ico("plus", 14)} Thêm KH</button>` : ""}
@@ -833,8 +833,8 @@ async function openExtendMembershipModal(preMaKH = "", onDone = null) {
 // ============================================================================
 const CATALOG_CONFIG = {
   XaPhuong: {
-    title: "Danh mục Xã / Phường & Lớp Polygon (XaPhuong)",
-    sub: "11 đơn vị hành chính TP. Nha Trang với ranh giới không gian WKT POLYGON (ShapeXP)",
+    title: "Danh mục Xã / Phường & Ranh giới",
+    sub: "11 đơn vị hành chính TP. Nha Trang với ranh giới không gian bản đồ",
     pk: "MaXP",
     hasMapPicker: true,
     pickerKind: "polygon",
@@ -843,38 +843,38 @@ const CATALOG_CONFIG = {
       { key: "TenXP", label: "Tên Xã / Phường" },
       {
         key: "ShapeXP",
-        label: "Diện tích & Tâm (tính từ ShapeXP)",
+        label: "Diện tích & Tâm",
         render: r => {
           const m = computePolygonMetrics(r.ShapeXP || "");
           if (!m) return `<span class="badge badge-gray">Chưa có Polygon</span>`;
-          return `<span class="badge badge-teal tabular">${m.areaKm2} km²</span> <span style="font-size:11.5px;color:var(--text-subtle)" class="tabular">(${m.centroidLat}, ${m.centroidLng} • ${m.vertices} đỉnh)</span>`;
+          return `<span class="badge badge-teal tabular">${m.areaKm2} km²</span> <span style="font-size:11.5px;color:var(--text-subtle)" class="tabular">${m.centroidLat}, ${m.centroidLng} • ${m.vertices} đỉnh</span>`;
         }
       }
     ],
     fields: [
-      { key: "MaXP", label: "Mã Xã/Phường (MaXP *)" },
-      { key: "TenXP", label: "Tên Xã / Phường (TenXP *)" },
-      { key: "ShapeXP", label: "Hình học ranh giới WKT — ShapeXP: POLYGON((lon lat, ...))", type: "textarea", span2: true }
+      { key: "MaXP", label: "Mã Xã/Phường *" },
+      { key: "TenXP", label: "Tên Xã / Phường *" },
+      { key: "ShapeXP", label: "Ranh giới vùng Polygon WKT", type: "textarea", span2: true }
     ]
   },
   LoaiDDDV: {
-    title: "Danh mục Loại điểm đến dịch vụ (LoaiDDDV)",
-    sub: "Phân loại điểm tham quan và thời lượng tham quan chuẩn tính theo phút",
+    title: "Danh mục Loại điểm đến dịch vụ",
+    sub: "Phân loại điểm tham quan và thời lượng tham quan chuẩn theo phút",
     pk: "MaLoaiDDDV",
     cols: [
       { key: "MaLoaiDDDV", label: "Mã loại" },
       { key: "TenLoaiDDDV", label: "Tên loại điểm đến" },
-      { key: "ThoiLuongThamQuan", label: "Thời lượng (phút)", render: r => `<span class="badge badge-blue tabular">${esc(r.ThoiLuongThamQuan || 0)} phút</span>` }
+      { key: "ThoiLuongThamQuan", label: "Thời lượng", render: r => `<span class="badge badge-blue tabular">${esc(r.ThoiLuongThamQuan || 0)} phút</span>` }
     ],
     fields: [
-      { key: "MaLoaiDDDV", label: "Mã loại (MaLoaiDDDV *)" },
-      { key: "TenLoaiDDDV", label: "Tên loại điểm đến (TenLoaiDDDV *)" },
-      { key: "ThoiLuongThamQuan", label: "Thời lượng tham quan (phút *)", type: "number", def: 90, span2: true }
+      { key: "MaLoaiDDDV", label: "Mã loại *" },
+      { key: "TenLoaiDDDV", label: "Tên loại điểm đến *" },
+      { key: "ThoiLuongThamQuan", label: "Thời lượng tham quan tiêu chuẩn (phút) *", type: "number", def: 90, span2: true }
     ]
   },
   DVDiKem: {
-    title: "Danh mục Dịch vụ đi kèm (DVDiKem)",
-    sub: "Quản lý đối tác dịch vụ đi kèm theo Xã/Phường, Loại dịch vụ và tọa độ không gian POINT (ShapeDVDK)",
+    title: "Danh mục Dịch vụ đi kèm",
+    sub: "Quản lý đối tác dịch vụ đi kèm theo Xã/Phường, Loại dịch vụ và tọa độ",
     pk: "MaDVDK",
     hasMapPicker: true,
     pickerKind: "point",
@@ -886,7 +886,7 @@ const CATALOG_CONFIG = {
       { key: "TenXP", label: "Xã/Phường" },
       {
         key: "ShapeDVDK",
-        label: "Tọa độ (ShapeDVDK)",
+        label: "Tọa độ",
         render: r => {
           const pt = extractPointLatLng(r, "ShapeDVDK");
           return pt
@@ -896,70 +896,70 @@ const CATALOG_CONFIG = {
       }
     ],
     fields: [
-      { key: "MaDVDK", label: "Mã DV đi kèm (MaDVDK *)" },
-      { key: "MaLoaiDVDK", label: "Loại DV (MaLoaiDVDK *)", type: "lookup", lookup: "loaiDVDK", valKey: "MaLoaiDVDK", labelKey: "TenLoaiDVDK" },
-      { key: "TenDVDK", label: "Tên dịch vụ đi kèm (TenDVDK *)", span2: true },
-      { key: "MaXP", label: "Xã / Phường (MaXP *)", type: "lookup", lookup: "xaPhuong", valKey: "MaXP", labelKey: "TenXP", span2: true },
-      { key: "ShapeDVDK", label: "Hình học điểm WKT — ShapeDVDK: POINT(KinhDo ViDo) (*)", def: "POINT(109.1925 12.2405)", span2: true }
+      { key: "MaDVDK", label: "Mã DV đi kèm *" },
+      { key: "MaLoaiDVDK", label: "Loại DV *", type: "lookup", lookup: "loaiDVDK", valKey: "MaLoaiDVDK", labelKey: "TenLoaiDVDK" },
+      { key: "TenDVDK", label: "Tên dịch vụ đi kèm *", span2: true },
+      { key: "MaXP", label: "Xã / Phường *", type: "lookup", lookup: "xaPhuong", valKey: "MaXP", labelKey: "TenXP", span2: true },
+      { key: "ShapeDVDK", label: "Tọa độ điểm *", def: "POINT(109.1925 12.2405)", span2: true }
     ]
   },
   LoaiDVDK: {
-    title: "Danh mục Loại dịch vụ đi kèm (LoaiDVDK)",
-    sub: "Phân loại dịch vụ đi kèm và đơn giá chi phí chuẩn (VNĐ)",
+    title: "Danh mục Loại dịch vụ đi kèm",
+    sub: "Phân loại dịch vụ đi kèm và đơn giá chi phí chuẩn",
     pk: "MaLoaiDVDK",
     cols: [
       { key: "MaLoaiDVDK", label: "Mã loại DV" },
       { key: "TenLoaiDVDK", label: "Tên loại dịch vụ đi kèm" },
-      { key: "ChiPhi", label: "Chi phí (VNĐ)", render: r => `<b class="tabular">${fmtMoney(r.ChiPhi)}</b>` }
+      { key: "ChiPhi", label: "Chi phí", render: r => `<b class="tabular">${fmtMoney(r.ChiPhi)}</b>` }
     ],
     fields: [
-      { key: "MaLoaiDVDK", label: "Mã loại DV (MaLoaiDVDK *)" },
-      { key: "TenLoaiDVDK", label: "Tên loại DV (TenLoaiDVDK *)" },
-      { key: "ChiPhi", label: "Chi phí chuẩn (VNĐ *)", type: "number", def: 100000, span2: true }
+      { key: "MaLoaiDVDK", label: "Mã loại DV *" },
+      { key: "TenLoaiDVDK", label: "Tên loại DV *" },
+      { key: "ChiPhi", label: "Chi phí chuẩn (VNĐ) *", type: "number", def: 100000, span2: true }
     ]
   },
   LoaiKH: {
-    title: "Danh mục Loại khách hàng / Hạng thành viên (LoaiKH)",
-    sub: "Các hạng thành viên khách hàng Dokkaebi Travel (TH, BAC, VANG, KC)",
+    title: "Danh mục Hạng thành viên",
+    sub: "Các hạng thành viên khách hàng Dokkaebi Travel",
     pk: "MaLoaiKH",
     cols: [
-      { key: "MaLoaiKH", label: "Mã loại KH" },
+      { key: "MaLoaiKH", label: "Mã hạng" },
       { key: "TenLoaiKH", label: "Tên hạng khách hàng" }
     ],
     fields: [
-      { key: "MaLoaiKH", label: "Mã loại KH (MaLoaiKH *)" },
-      { key: "TenLoaiKH", label: "Tên hạng KH (TenLoaiKH *)" }
+      { key: "MaLoaiKH", label: "Mã hạng KH *" },
+      { key: "TenLoaiKH", label: "Tên hạng KH *" }
     ]
   },
   LoaiNV: {
-    title: "Danh mục Loại nhân viên (LoaiNV)",
-    sub: "Phân loại vai trò nhân sự (LNV01: Quản trị viên, LNV02+: Nhân viên tư vấn / điều hành)",
+    title: "Danh mục Loại nhân viên",
+    sub: "Phân loại chức danh và vai trò nhân sự",
     pk: "MaLoaiNV",
     cols: [
       { key: "MaLoaiNV", label: "Mã loại NV" },
       { key: "TenLoaiNV", label: "Tên loại nhân viên" }
     ],
     fields: [
-      { key: "MaLoaiNV", label: "Mã loại NV (MaLoaiNV *)" },
-      { key: "TenLoaiNV", label: "Tên loại NV (TenLoaiNV *)" }
+      { key: "MaLoaiNV", label: "Mã loại NV *" },
+      { key: "TenLoaiNV", label: "Tên loại NV *" }
     ]
   },
   NhanVien: {
-    title: "Danh mục Nhân viên (NhanVien)",
-    sub: "Quản lý đội ngũ nhân viên tư vấn và quản trị (MaNV dùng trực tiếp để đăng nhập hệ thống)",
+    title: "Danh mục Nhân viên",
+    sub: "Quản lý đội ngũ nhân viên tư vấn và quản trị hệ thống",
     pk: "MaNV",
     cols: [
       { key: "MaNV", label: "Mã NV" },
-      { key: "HoTen", label: "Họ tên (HoTen)", render: r => esc(r.HoTen || `${r.HoNV || ""} ${r.TenNV || ""}`.trim()) },
+      { key: "HoTen", label: "Họ tên", render: r => esc(r.HoTen || `${r.HoNV || ""} ${r.TenNV || ""}`.trim()) },
       { key: "TenLoaiNV", label: "Loại nhân viên", render: r => `<span class="badge ${r.MaLoaiNV === "LNV01" ? "badge-orange" : "badge-blue"}">${esc(r.TenLoaiNV || r.MaLoaiNV)}</span>` },
       { key: "VaiTro", label: "Vai trò", render: r => esc(r.VaiTro || (r.MaLoaiNV === "LNV01" ? "Quản trị viên" : "Nhân viên")) },
       { key: "SoLichTrinh", label: "Số LT", render: r => `<b class="tabular">${esc(r.SoLichTrinh ?? 0)}</b>` }
     ],
     fields: [
-      { key: "MaNV", label: "Mã nhân viên (MaNV *)" },
-      { key: "MaLoaiNV", label: "Loại nhân viên (MaLoaiNV *)", type: "lookup", lookup: "loaiNV", valKey: "MaLoaiNV", labelKey: "TenLoaiNV" },
-      { key: "HoNV", label: "Họ & đệm (HoNV *)" },
-      { key: "TenNV", label: "Tên (TenNV *)" }
+      { key: "MaNV", label: "Mã nhân viên *" },
+      { key: "MaLoaiNV", label: "Loại nhân viên *", type: "lookup", lookup: "loaiNV", valKey: "MaLoaiNV", labelKey: "TenLoaiNV" },
+      { key: "HoNV", label: "Họ & đệm *" },
+      { key: "TenNV", label: "Tên *" }
     ]
   }
 };

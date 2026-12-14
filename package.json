@@ -10,5 +10,13 @@
   "scripts": {
     "start": "node api/local_server.mjs",
     "test:api": "node api/test_node_api.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/geolocation": "^9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0"
   }
 }

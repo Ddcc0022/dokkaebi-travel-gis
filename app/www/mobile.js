@@ -184,11 +184,12 @@
         <div class="mob-sheet-grid">
           ${item("users", "Khách hàng", "navigate('customers')")}
           ${item("search", "Tra cứu ĐĐDV", "navigate('lookup')")}
-          ${item("chart", "Thống kê TK01–06", "navigate('stats')")}
-          ${item("help", "Trợ giúp & GIS", "navigate('help')")}
+          ${item("chart", "Báo cáo Thống kê", "navigate('stats')")}
+          ${item("help", "Hướng dẫn sử dụng", "navigate('help')")}
+          ${item("key", "Đổi mật khẩu", "openChangePasswordModal()")}
         </div>
         ${s.isAdmin ? `
-          <div class="mob-sheet-section">7 Danh mục nền tảng (QTV)</div>
+          <div class="mob-sheet-section">Danh mục nền tảng</div>
           <div class="mob-sheet-grid">
             ${item("tag", "Loại điểm đến", "navigate('catalog','LoaiDDDV')")}
             ${item("polygon", "11 Xã / Phường", "navigate('catalog','XaPhuong')")}
@@ -196,13 +197,13 @@
             ${item("layers", "Loại DV đi kèm", "navigate('catalog','LoaiDVDK')")}
             ${item("user", "Nhân viên", "navigate('catalog','NhanVien')")}
             ${item("award", "Loại nhân viên", "navigate('catalog','LoaiNV')")}
-            ${item("wallet", "Loại KH (Hạng)", "navigate('catalog','LoaiKH')")}
+            ${item("wallet", "Hạng thành viên", "navigate('catalog','LoaiKH')")}
             ${item("shield", "Tài khoản & QTV", "navigate('accounts')")}
             ${item("database", "Sao lưu & Phục hồi", "navigate('backup')")}
           </div>` : ""}
         <div class="mob-sheet-footer">
           <button type="button" class="btn btn-red btn-block" onclick="closeMobSheet();doLogout()">
-            ${ico("logout", 16)} Đăng xuất (${esc(s.maNV || s.username || "")})
+            ${ico("logout", 16)} Đăng xuất
           </button>
         </div>`;
     }
@@ -213,12 +214,13 @@
         <div class="mob-sheet-grid">
           ${item("user", "Hồ sơ cá nhân", "navigate('customers')")}
           ${item("award", "Nâng hạng thành viên", "openExtendMembershipModal(state.session.maKH)")}
-          ${item("compass", "Bản đồ ĐĐDV của tôi", "navigate('map','KH:' + state.session.maKH)")}
-          ${item("help", "Hướng dẫn & GIS", "navigate('help')")}
+          ${item("compass", "Bản đồ điểm đến của tôi", "navigate('map','KH:' + state.session.maKH)")}
+          ${item("key", "Đổi mật khẩu", "openChangePasswordModal()")}
+          ${item("help", "Hướng dẫn sử dụng", "navigate('help')")}
         </div>
         <div class="mob-sheet-footer">
           <button type="button" class="btn btn-red btn-block" onclick="closeMobSheet();doLogout()">
-            ${ico("logout", 16)} Đăng xuất (${esc(s.maKH || "")})
+            ${ico("logout", 16)} Đăng xuất
           </button>
         </div>`;
     }
