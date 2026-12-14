@@ -1,3 +1,6 @@
+# Supabase temp
+supabase/.temp/
+
 # Build & local caches
 __pycache__/
 *.pyc
