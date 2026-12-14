@@ -135,17 +135,16 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 50;
+    z-index: 600;
     height: calc(64px + env(safe-area-inset-bottom));
     padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: #FFFFFF;
     border-top: 1px solid var(--border-strong);
-    box-shadow: 0 -4px 18px rgba(7, 25, 47, 0.08);
+    box-shadow: 0 -4px 18px rgba(7, 25, 47, 0.10);
     display: flex;
     align-items: stretch;
     justify-content: space-around;
+    transform: translateZ(0);
   }
 
   .mob-nav-tab {
@@ -165,7 +164,10 @@
     border-radius: 10px;
     cursor: pointer;
     padding: 4px 2px;
-    transition: color 0.14s ease, background 0.14s ease;
+    transition: color 0.16s ease, background 0.16s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .mob-nav-tab:active {
+    transform: scale(0.93);
   }
   .mob-nav-tab span {
     white-space: nowrap;
@@ -183,12 +185,11 @@
     display: block;
     position: fixed;
     inset: 0;
-    z-index: 90;
-    background: rgba(7, 25, 47, 0.52);
-    backdrop-filter: blur(3px);
+    z-index: 900;
+    background: rgba(7, 25, 47, 0.56);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.2s ease;
+    transition: opacity 0.22s ease;
   }
   .mob-sheet-backdrop.open {
     opacity: 1;
@@ -202,17 +203,22 @@
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 95;
+    z-index: 950;
     max-height: 86dvh;
     background: var(--surface);
-    border-radius: 20px 20px 0 0;
-    box-shadow: 0 -10px 40px rgba(7, 25, 47, 0.25);
+    border-radius: 22px 22px 0 0;
+    box-shadow: 0 -12px 42px rgba(7, 25, 47, 0.28);
     padding: 8px 14px calc(18px + env(safe-area-inset-bottom));
-    transform: translateY(105%);
-    transition: transform 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+    transform: translate3d(0, 108%, 0);
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s linear;
+    will-change: transform;
   }
   .mob-more-sheet.open {
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+    visibility: visible;
+    pointer-events: auto;
   }
 
   .mob-sheet-handle {
@@ -665,18 +671,24 @@
   .gis-toolbar {
     padding: 6px 8px;
     gap: 6px;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
+    flex-wrap: wrap;
+    overflow: visible;
   }
   .gis-toolbar-group {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 5px;
+    width: 100%;
   }
   .gis-toolbar select {
-    max-width: 150px;
+    flex: 1 1 130px;
+    max-width: none;
     min-height: 36px;
     font-size: 12px;
+  }
+  .gis-toolbar .btn-sm {
+    min-height: 36px;
+    padding: 5px 9px;
+    font-size: 11.5px;
   }
   #gisToggleLeft,
   #gisToggleRight {
@@ -768,14 +780,21 @@
     width: min(86vw, 320px) !important;
     z-index: 480;
     box-shadow: var(--shadow-lg);
-    transform: translateX(-105%);
-    transition: transform 0.22s ease;
+    transform: translate3d(-108%, 0, 0);
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, visibility 0.26s linear;
+    will-change: transform;
   }
   .gis-drawer-left.mob-sheet-open {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
+    visibility: visible;
+    pointer-events: auto;
+    opacity: 1;
   }
 
-  /* Mobile Right Inspector Bottom Sheet (55% screen height) */
+  /* Mobile Right Inspector Bottom Sheet (cleanly above Bottom Nav, never peeks when closed) */
   .gis-drawer-right {
     position: fixed;
     left: 0;
@@ -783,16 +802,47 @@
     bottom: calc(64px + env(safe-area-inset-bottom));
     top: auto;
     width: 100% !important;
-    height: 56dvh;
+    height: 52dvh;
     border-left: none;
     border-top: 2px solid var(--azure-500);
-    border-radius: 18px 18px 0 0;
-    box-shadow: 0 -10px 32px rgba(7, 25, 47, 0.28);
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -12px 34px rgba(7, 25, 47, 0.28);
     z-index: 475;
-    transform: translateY(108%);
-    transition: transform 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+    transform: translate3d(0, calc(100% + 90px), 0);
+    visibility: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, visibility 0.28s linear;
+    will-change: transform;
   }
   .gis-drawer-right.mob-sheet-open {
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
+    visibility: visible;
+    pointer-events: auto;
+    opacity: 1;
+  }
+
+  /* Smooth Mobile Animations & Card Polish */
+  @keyframes mobFadeSlideUp {
+    from { opacity: 0; transform: translate3d(0, 10px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  .main-scroll > * {
+    animation: mobFadeSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .btn, .mob-gis-act-btn, .mob-sheet-btn {
+    transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .btn:active, .mob-gis-act-btn:active, .mob-sheet-btn:active {
+    transform: scale(0.96);
+  }
+  .workflow-bar {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px !important;
+  }
+  .workflow-bar .btn {
+    width: 100%;
+    justify-content: center;
   }
 }

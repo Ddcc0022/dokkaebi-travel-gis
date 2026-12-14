@@ -373,20 +373,20 @@ registerView("itineraries", async (arg = null) => {
     });
 
     showModal({
-      title: `Chỉnh sửa chặng [${st.TenDDDV || st.MaDDDV}] (8 cột ChiTietLichTrinh)`,
+      title: `Chỉnh sửa chặng [${st.TenDDDV || st.MaDDDV}]`,
       bodyHtml: `
         <div class="form-grid">
-          <div class="field"><label>Thứ tự (ThuTu &gt; 0 *)</label><input id="edStopTT" type="number" min="1" value="${esc(st.ThuTu || 1)}" /></div>
-          <div class="field"><label>Số lượng vé (SoLuongVeDDDV &gt; 0 *)</label><input id="edStopVe" type="number" min="1" value="${esc(st.SoLuongVeDDDV || 1)}" /></div>
-          <div class="field"><label>Ngày tham quan (NgayThamQuan)</label><input id="edStopDate" type="date" min="${esc(bd)}" max="${esc(kt)}" value="${esc((st.NgayThamQuan || bd || "").slice(0, 10))}" /></div>
-          <div class="field"><label>Giờ đến (GioDen)</label><input id="edStopTime" type="time" value="${esc((st.GioDen || "").slice(0, 5))}" /></div>
-          <div class="field"><label>Dịch vụ đi kèm (MaDVDK — tùy chọn)</label>
+          <div class="field"><label>Thứ tự *</label><input id="edStopTT" type="number" min="1" value="${esc(st.ThuTu || 1)}" /></div>
+          <div class="field"><label>Số lượng vé *</label><input id="edStopVe" type="number" min="1" value="${esc(st.SoLuongVeDDDV || 1)}" /></div>
+          <div class="field"><label>Ngày tham quan</label><input id="edStopDate" type="date" min="${esc(bd)}" max="${esc(kt)}" value="${esc((st.NgayThamQuan || bd || "").slice(0, 10))}" /></div>
+          <div class="field"><label>Giờ đến</label><input id="edStopTime" type="time" value="${esc((st.GioDen || "").slice(0, 5))}" /></div>
+          <div class="field"><label>Dịch vụ đi kèm</label>
             <select id="edStopDVDK">
-              <option value="">(Không đặt dịch vụ đi kèm)</option>
-              ${sortedDvList.map(dv => `<option value="${esc(dv.MaDVDK)}" ${st.MaDVDK === dv.MaDVDK ? "selected" : ""}>${dv.MaXP === stopXP ? "★ " : ""}${esc(dv.TenDVDK)} (${esc(dv.TenXP || dv.MaXP)} • ${fmtMoney(dv.ChiPhi || 0)})</option>`).join("")}
+              <option value="">-- Không đặt dịch vụ đi kèm --</option>
+              ${sortedDvList.map(dv => `<option value="${esc(dv.MaDVDK)}" ${st.MaDVDK === dv.MaDVDK ? "selected" : ""}>${dv.MaXP === stopXP ? "★ " : ""}${esc(dv.TenDVDK)} • ${fmtMoney(dv.ChiPhi || 0)}</option>`).join("")}
             </select>
           </div>
-          <div class="field"><label>Số lượng DV đi kèm (SoLuongDVDK)</label><input id="edStopSLDV" type="number" min="1" value="${esc(st.MaDVDK ? (st.SoLuongDVDK || 1) : 1)}" ${st.MaDVDK ? "" : "disabled"} /></div>
+          <div class="field"><label>Số lượng DV đi kèm</label><input id="edStopSLDV" type="number" min="1" value="${esc(st.MaDVDK ? (st.SoLuongDVDK || 1) : 1)}" ${st.MaDVDK ? "" : "disabled"} /></div>
         </div>
         <div id="edStopCalcPreview" style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;line-height:1.55"></div>`,
       footHtml: `
@@ -596,12 +596,15 @@ registerView("itineraries", async (arg = null) => {
         const sb = stopXP && b.MaXP === stopXP ? 0 : 1;
         return sa - sb || Number(a.ChiPhi || 0) - Number(b.ChiPhi || 0);
       });
-      const prevSvc = selStop?.MaDVDK || tab2SvcSel.value;
-      tab2SvcSel.innerHTML = sortedAll.length
-        ? sortedAll.map(dv => `<option value="${esc(dv.MaDVDK)}">${stopXP && dv.MaXP === stopXP ? "★ " : ""}${esc(dv.TenDVDK)} (${esc(dv.TenXP || dv.MaXP)} • ${fmtMoney(dv.ChiPhi || 0)})</option>`).join("")
-        : `<option value="">(Chưa có đối tác DV đi kèm)</option>`;
-      if (prevSvc && sortedAll.some(x => x.MaDVDK === prevSvc)) tab2SvcSel.value = prevSvc;
-      if (tab2QtyEl && selStop?.SoLuongDVDK) tab2QtyEl.value = selStop.SoLuongDVDK;
+      const prevSvc = selStop ? (selStop.MaDVDK || "") : "";
+      tab2SvcSel.innerHTML = `<option value="">-- Không đặt dịch vụ đi kèm --</option>` + (sortedAll.length
+        ? sortedAll.map(dv => `<option value="${esc(dv.MaDVDK)}">${stopXP && dv.MaXP === stopXP ? "★ " : ""}${esc(dv.TenDVDK)} • ${fmtMoney(dv.ChiPhi || 0)}</option>`).join("")
+        : "");
+      tab2SvcSel.value = (prevSvc && sortedAll.some(x => x.MaDVDK === prevSvc)) ? prevSvc : "";
+      if (tab2QtyEl) {
+        tab2QtyEl.disabled = !tab2SvcSel.value;
+        tab2QtyEl.value = selStop?.SoLuongDVDK || 1;
+      }
       if (tab2UnbookBtn) tab2UnbookBtn.classList.toggle("hidden", !(selStop && selStop.MaDVDK));
     };
     syncTab2ServiceSelect();
@@ -638,7 +641,14 @@ registerView("itineraries", async (arg = null) => {
       showToast(maDV ? `Đã đăng ký [${dvObj?.TenDVDK || maDV}] ×${qty} cho chặng ${maDD} trên bản nháp (bấm Lưu lịch trình để ghi CSDL).` : `Đã hủy dịch vụ đi kèm trên bản nháp.`, "ok");
     };
 
-    if (tab2StopSel) tab2StopSel.onchange = syncTab2ServiceSelect;
+    if (tab2StopSel) tab2StopSel.onchange = () => { syncTab2ServiceSelect(); renderTab2Rows(); };
+    if (tab2SvcSel) tab2SvcSel.onchange = () => {
+      if (tab2QtyEl) tab2QtyEl.disabled = !tab2SvcSel.value;
+      applyTab2Book(tab2StopSel.value, tab2SvcSel.value, tab2QtyEl?.value || 1);
+    };
+    if (tab2QtyEl) tab2QtyEl.onchange = () => {
+      if (tab2SvcSel?.value) applyTab2Book(tab2StopSel.value, tab2SvcSel.value, tab2QtyEl.value);
+    };
     const tab2BookBtn = document.getElementById("tab2BookBtn");
     if (tab2BookBtn) tab2BookBtn.onclick = () => applyTab2Book(tab2StopSel.value, tab2SvcSel.value, tab2QtyEl.value);
     if (tab2UnbookBtn) tab2UnbookBtn.onclick = () => applyTab2Book(tab2StopSel.value, null, null);
@@ -998,7 +1008,7 @@ registerView("itineraries", async (arg = null) => {
   const launchDraftServiceModal = (preStopMa = null, preDvMa = null) => {
     const draftCtx = {
       label: curMa || "Bản nháp chưa lưu",
-      maLT: (!isNew && curMa) ? curMa : "",
+      maLT: (!isNew && curMa && !dirty) ? curMa : "",
       preStopMa: preStopMa || "",
       preDvMa: preDvMa || "",
       itinerary: collectHeader(),

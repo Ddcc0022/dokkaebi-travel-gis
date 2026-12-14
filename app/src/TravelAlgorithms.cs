@@ -339,7 +339,7 @@ namespace DokkaebiApp
                 if (best >= 0)
                 {
                     double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                    int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, p[best].Dong);
+                    int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
                     int di = Math.Min(1439, den + p[best].ThoiLuong);
                     if (di < den) di = den;
                     thuTu++;
@@ -374,7 +374,7 @@ namespace DokkaebiApp
                     if (best >= 0)
                     {
                         double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, p[best].Dong);
+                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
                         int di = Math.Min(1439, den + p[best].ThoiLuong);
                         if (di < den) di = den;
                         thuTu++;
@@ -1231,7 +1231,7 @@ namespace DokkaebiApp
                     int kt = den + p[i].ThoiLuong;
                     if (kt <= p[i].Dong && kt <= GioKetThucPhut)
                     {
-                        double cost = (den - t) + km * 0.01;
+                        double cost = (den - t) + km * 1.5 + Math.Max(0, p[i].Dong - kt) * 0.08;
                         if (cost < bestCost) { bestCost = cost; best = i; }
                     }
                 }
@@ -1248,7 +1248,7 @@ namespace DokkaebiApp
                 if (best >= 0)
                 {
                     double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                    int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, p[best].Dong);
+                    int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
                     int di = Math.Min(1439, den + p[best].ThoiLuong);
                     if (di < den) di = den;
                     thuTu++;
@@ -1282,7 +1282,7 @@ namespace DokkaebiApp
                     if (best >= 0)
                     {
                         double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, p[best].Dong);
+                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
                         int di = Math.Min(1439, den + p[best].ThoiLuong);
                         if (di < den) di = den;
                         thuTu++;

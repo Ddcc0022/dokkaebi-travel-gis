@@ -806,7 +806,7 @@ Public Function ToiUuLichTrinh(ByVal maLT As String, Optional ByVal tuThoiDiem A
                 If den < p(i).Mo Then den = p(i).Mo
                 kt = den + p(i).TL
                 If kt <= p(i).Dong And kt <= GIO_KET_THUC Then
-                    cost = (den - t) + km * 0.01
+                    cost = (den - t) + km * 1.5 + IIf(p(i).Dong > kt, (p(i).Dong - kt) * 0.08, 0)
                     If cost < bestCost Then
                         bestCost = cost
                         best = i

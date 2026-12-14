@@ -284,6 +284,40 @@ export function diffDaysInclusive(ngayBd, ngayKt) {
   return Math.max(1, Math.round((b - a) / 86400000) + 1);
 }
 
+function simulateDay(orderedStops, destById, startLat, startLng, startClock = 480) {
+  let clock = startClock;
+  let curLat = startLat;
+  let curLng = startLng;
+  let totalKm = 0;
+  let violations = 0;
+  let overshootMin = 0;
+  const schedule = [];
+
+  for (const st of orderedStops) {
+    const dd = destById[st.MaDDDV];
+    const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
+    totalKm += dist;
+    const travelMin = Math.max(5, Math.round((dist / 28.0) * 60));
+    const mo = timeToMin(dd.GioMo, 360);
+    let dong = timeToMin(dd.GioDong, 1320);
+    if (dong <= mo) dong = 1439;
+    const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+
+    let arr = Math.max(mo, clock + travelMin);
+    const dep = arr + tl;
+    if (dep > dong || dep > 1320) {
+      violations += 1;
+      overshootMin += Math.max(0, dep - Math.min(dong, 1320));
+    }
+    schedule.push({ st, dd, arr, dep, mo, dong, tl, segKm: dist });
+    clock = dep;
+    curLat = dd.ViDo;
+    curLng = dd.KinhDo;
+  }
+  totalKm += kcDuong(curLat, curLng, startLat, startLng);
+  return { totalKm: roundN(totalKm, 2), violations, overshootMin, schedule };
+}
+
 export function optimizeDraftItinerary(header, rawStops, destById, partnerById) {
   const stops = rawStops.map((s) => ({ ...s })).filter((s) => destById[s.MaDDDV]);
   if (!stops.length) {
@@ -298,64 +332,114 @@ export function optimizeDraftItinerary(header, rawStops, destById, partnerById) 
   const nDays = diffDaysInclusive(header.NgayBD, header.NgayKT);
   const startLat = 12.2451;
   const startLng = 109.1943;
+  const dayStartMin = 480; // 08:00
+  const dayEndMin = 1320; // 22:00
   const remaining = [...stops];
   const dayBuckets = Array.from({ length: nDays }, () => []);
-  const targetPerDay = Math.max(1, Math.ceil(remaining.length / nDays));
+  const warnings = [];
 
-  let curLat = startLat;
-  let curLng = startLng;
   for (let d = 0; d < nDays && remaining.length; d++) {
-    let clock = 8 * 60;
-    const cap = d === nDays - 1 ? remaining.length : Math.min(targetPerDay, remaining.length);
-    for (let k = 0; k < cap && remaining.length; k++) {
-      let bestIdx = 0;
-      let bestScore = Infinity;
+    let clock = dayStartMin;
+    let curLat = startLat;
+    let curLng = startLng;
+    const isLastDay = d === nDays - 1;
+    const softCap = isLastDay ? remaining.length : Math.max(1, Math.ceil(remaining.length / (nDays - d)));
+
+    while (remaining.length && (isLastDay || dayBuckets[d].length < softCap)) {
+      let bestFeasibleIdx = -1;
+      let bestFeasibleScore = Infinity;
+      let fallbackIdx = -1;
+      let fallbackScore = Infinity;
+
       for (let i = 0; i < remaining.length; i++) {
         const dd = destById[remaining[i].MaDDDV];
         const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
-        const travelMin = Math.round((dist / 28.0) * 60);
+        const travelMin = Math.max(5, Math.round((dist / 28.0) * 60));
         const mo = timeToMin(dd.GioMo, 360);
-        const dong = timeToMin(dd.GioDong, 1320);
+        let dong = timeToMin(dd.GioDong, 1320);
+        if (dong <= mo) dong = 1439;
+        const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
         const arr = Math.max(mo, clock + travelMin);
-        const pen = arr + dd.ThoiLuongThamQuan > dong ? 100 : 0;
-        if (dist + pen < bestScore) {
-          bestScore = dist + pen;
-          bestIdx = i;
+        const dep = arr + tl;
+
+        const waitMin = Math.max(0, arr - (clock + travelMin));
+        const slackToClose = Math.max(0, dong - dep);
+        const score = dist * 1.5 + waitMin * 0.8 + slackToClose * 0.08;
+
+        if (dep <= dong && dep <= dayEndMin) {
+          if (score < bestFeasibleScore) {
+            bestFeasibleScore = score;
+            bestFeasibleIdx = i;
+          }
+        } else {
+          const over = Math.max(0, dep - Math.min(dong, dayEndMin));
+          const fScore = over * 10 + dist;
+          if (fScore < fallbackScore) {
+            fallbackScore = fScore;
+            fallbackIdx = i;
+          }
         }
       }
-      const chosen = remaining.splice(bestIdx, 1)[0];
-      const dd = destById[chosen.MaDDDV];
-      const travelMin = Math.max(5, Math.round((kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo) / 28.0) * 60));
-      const mo = timeToMin(dd.GioMo, 360);
-      const dong = timeToMin(dd.GioDong, 1320);
-      const arr = Math.min(dong - 15, Math.max(mo, clock + travelMin));
-      chosen.NgayThamQuan = addDaysIso(header.NgayBD, d);
-      chosen.GioDen = minToTime(Math.max(mo, arr));
-      clock = timeToMin(chosen.GioDen) + dd.ThoiLuongThamQuan;
-      curLat = dd.ViDo;
-      curLng = dd.KinhDo;
-      dayBuckets[d].push(chosen);
+
+      if (bestFeasibleIdx >= 0) {
+        const chosen = remaining.splice(bestFeasibleIdx, 1)[0];
+        const dd = destById[chosen.MaDDDV];
+        const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
+        const travelMin = Math.max(5, Math.round((dist / 28.0) * 60));
+        const mo = timeToMin(dd.GioMo, 360);
+        const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+        const arr = Math.max(mo, clock + travelMin);
+        chosen.NgayThamQuan = addDaysIso(header.NgayBD, d);
+        chosen.GioDen = minToTime(arr);
+        clock = arr + tl;
+        curLat = dd.ViDo;
+        curLng = dd.KinhDo;
+        dayBuckets[d].push(chosen);
+      } else if (!isLastDay) {
+        // Advance to next day so closing times are strictly respected
+        break;
+      } else {
+        // Last day overflow: place remaining stop and record clear warning
+        const chosen = remaining.splice(fallbackIdx, 1)[0];
+        const dd = destById[chosen.MaDDDV];
+        const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
+        const travelMin = Math.max(5, Math.round((dist / 28.0) * 60));
+        const mo = timeToMin(dd.GioMo, 360);
+        let dong = timeToMin(dd.GioDong, 1320);
+        if (dong <= mo) dong = 1439;
+        const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+        const arr = Math.min(Math.max(mo, dong - tl), Math.max(mo, clock + travelMin));
+        chosen.NgayThamQuan = addDaysIso(header.NgayBD, d);
+        chosen.GioDen = minToTime(arr);
+        warnings.push(`${dd.TenDDDV}: vượt sức chứa/giờ đóng cửa (${dd.GioDong}) trong ngày cuối.`);
+        clock = Math.max(clock, arr + tl);
+        curLat = dd.ViDo;
+        curLng = dd.KinhDo;
+        dayBuckets[d].push(chosen);
+      }
     }
   }
 
-  // 2-opt refinement within each day
+  // Time-window-preserving 2-opt refinement within each day
   for (let d = 0; d < nDays; d++) {
     const b = dayBuckets[d];
     if (b.length >= 3) {
+      let curSim = simulateDay(b, destById, startLat, startLng, dayStartMin);
       let improved = true;
       while (improved) {
         improved = false;
         for (let i = 0; i < b.length - 1; i++) {
           for (let j = i + 1; j < b.length; j++) {
-            const pA = i === 0 ? [startLat, startLng] : [destById[b[i - 1].MaDDDV].ViDo, destById[b[i - 1].MaDDDV].KinhDo];
-            const a = destById[b[i].MaDDDV];
-            const c = destById[b[j].MaDDDV];
-            const dAfter = j + 1 < b.length ? [destById[b[j + 1].MaDDDV].ViDo, destById[b[j + 1].MaDDDV].KinhDo] : null;
-            const curCost = kcDuong(pA[0], pA[1], a.ViDo, a.KinhDo) + (dAfter ? kcDuong(c.ViDo, c.KinhDo, dAfter[0], dAfter[1]) : 0);
-            const newCost = kcDuong(pA[0], pA[1], c.ViDo, c.KinhDo) + (dAfter ? kcDuong(a.ViDo, a.KinhDo, dAfter[0], dAfter[1]) : 0);
-            if (newCost + 0.05 < curCost) {
-              const rev = b.slice(i, j + 1).reverse();
-              b.splice(i, j - i + 1, ...rev);
+            const candidate = [...b.slice(0, i), ...b.slice(i, j + 1).reverse(), ...b.slice(j + 1)];
+            const simNew = simulateDay(candidate, destById, startLat, startLng, dayStartMin);
+            const safer = simNew.violations < curSim.violations ||
+              (simNew.violations === curSim.violations && simNew.overshootMin < curSim.overshootMin);
+            const shorterSafe = simNew.violations <= curSim.violations &&
+              simNew.overshootMin <= curSim.overshootMin &&
+              simNew.totalKm + 0.05 < curSim.totalKm;
+            if (safer || shorterSafe) {
+              b.splice(0, b.length, ...candidate);
+              curSim = simNew;
               improved = true;
             }
           }
@@ -364,41 +448,37 @@ export function optimizeDraftItinerary(header, rawStops, destById, partnerById) 
     }
   }
 
-  const ordered = dayBuckets.flat();
+  const ordered = [];
   let seq = 1;
   let totalKm = 0;
-  let pLat = startLat;
-  let pLng = startLng;
   const linePts = [`${roundN(startLng, 4)} ${roundN(startLat, 4)}`];
-  let prevDay = "";
-  let clock = 8 * 60;
-  for (const st of ordered) {
-    const dd = destById[st.MaDDDV];
-    if (st.NgayThamQuan !== prevDay) {
-      prevDay = st.NgayThamQuan;
-      clock = 8 * 60;
+
+  for (let d = 0; d < nDays; d++) {
+    const b = dayBuckets[d];
+    if (!b.length) continue;
+    const sim = simulateDay(b, destById, startLat, startLng, dayStartMin);
+    totalKm += sim.totalKm;
+    for (const item of sim.schedule) {
+      const { st, dd, arr, mo, dong, tl } = item;
+      const safeArr = arr + tl <= dong ? arr : Math.min(Math.max(mo, dong - tl), arr);
+      st.NgayThamQuan = addDaysIso(header.NgayBD, d);
+      st.ThuTu = seq++;
+      st.GioDen = minToTime(safeArr);
+      ordered.push(st);
+      linePts.push(`${roundN(dd.KinhDo, 4)} ${roundN(dd.ViDo, 4)}`);
     }
-    const seg = kcDuong(pLat, pLng, dd.ViDo, dd.KinhDo);
-    totalKm += seg;
-    const travelMin = Math.max(5, Math.round((seg / 28.0) * 60));
-    const mo = timeToMin(dd.GioMo, 360);
-    const dong = timeToMin(dd.GioDong, 1320);
-    const arr = Math.min(Math.max(mo, dong - 10), Math.max(mo, clock + travelMin));
-    st.ThuTu = seq++;
-    st.GioDen = minToTime(arr);
-    clock = arr + dd.ThoiLuongThamQuan;
-    pLat = dd.ViDo;
-    pLng = dd.KinhDo;
-    linePts.push(`${roundN(dd.KinhDo, 4)} ${roundN(dd.ViDo, 4)}`);
+    linePts.push(`${roundN(startLng, 4)} ${roundN(startLat, 4)}`);
   }
 
   const enriched = enrichItineraryStops(ordered, destById, partnerById);
   const quangDuong = roundN(totalKm, 2);
   const shapeLt = `LINESTRING(${linePts.join(", ")})`;
+  const warnMsg = warnings.length ? `\nLưu ý: ${warnings.join(" | ")}` : "";
   return {
-    message: `Đã tối ưu hóa ${enriched.length} điểm đến (${nDays} ngày). Tổng quãng đường tối ưu: ${quangDuong} km.`,
+    message: `Đã tối ưu hóa ${enriched.length} điểm đến (${nDays} ngày), tính theo giờ mở/đóng cửa. Tổng quãng đường tối ưu: ${quangDuong} km.${warnMsg}`,
     QuangDuong: quangDuong,
     ShapeLT: shapeLt,
+    warnings,
     items: enriched,
   };
 }

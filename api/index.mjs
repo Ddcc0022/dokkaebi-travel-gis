@@ -554,8 +554,14 @@ export default async function handler(req, res) {
         if (it.NgayThamQuan && ngayBD && ngayKT && (it.NgayThamQuan < ngayBD || it.NgayThamQuan > ngayKT)) {
           issues.push(`${d.TenDDDV}: Ngày ${it.NgayThamQuan} nằm ngoài [${ngayBD}, ${ngayKT}] (R12).`);
         }
-        if (it.GioDen && (it.GioDen < d.GioMo || it.GioDen > d.GioDong)) {
-          issues.push(`${d.TenDDDV}: Giờ đến ${it.GioDen} ngoài khung [${d.GioMo}–${d.GioDong}] (R12).`);
+        if (it.GioDen) {
+          const den = timeToMin(it.GioDen);
+          const tl = toNum(d.ThoiLuongThamQuan, 60);
+          if (den < timeToMin(d.GioMo) || den > timeToMin(d.GioDong)) {
+            issues.push(`${d.TenDDDV}: Giờ đến ${String(it.GioDen).slice(0, 5)} ngoài khung [${d.GioMo}–${d.GioDong}] (R12).`);
+          } else if (den + tl > timeToMin(d.GioDong)) {
+            issues.push(`${d.TenDDDV}: tham quan ${tl} phút sẽ kết thúc sau giờ đóng cửa ${d.GioDong}.`);
+          }
         }
       }
       return sendJson(res, 200, {
@@ -808,7 +814,7 @@ export default async function handler(req, res) {
           if (it.NgayThamQuan && (it.NgayThamQuan < detail.NgayBD || it.NgayThamQuan > detail.NgayKT)) {
             issues.push(`${it.TenDDDV}: ngoài kỳ [${detail.NgayBD} – ${detail.NgayKT}]`);
           }
-          if (it.GioDen && (it.GioDen < it.GioMo || it.GioDen > it.GioDong)) {
+          if (it.GioDen && (timeToMin(it.GioDen) < timeToMin(it.GioMo) || timeToMin(it.GioDen) > timeToMin(it.GioDong))) {
             issues.push(`${it.TenDDDV}: giờ ${it.GioDen} ngoài [${it.GioMo}–${it.GioDong}]`);
           }
         }

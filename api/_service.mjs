@@ -813,8 +813,8 @@ export async function saveItinerary(db, sess, body) {
       if (ngayTq && (ngayTq < ngayBD || ngayTq > ngayKT)) {
         throw new ApiError(`R12: Ngày tham quan của [${maDD}] phải nằm trong khoảng [NgayBD, NgayKT]!`, 400);
       }
-      const gioDen = strVal(it, "GioDen") || null;
-      if (gioDen && d.GioMo && d.GioDong && (gioDen < d.GioMo || gioDen > d.GioDong)) {
+      const gioDen = strVal(it, "GioDen") ? strVal(it, "GioDen").slice(0, 5) : null;
+      if (gioDen && d.GioMo && d.GioDong && (timeToMin(gioDen) < timeToMin(d.GioMo) || timeToMin(gioDen) > timeToMin(d.GioDong))) {
         throw new ApiError(`R12: Giờ đến (${gioDen}) tại [${maDD}] phải nằm trong khung giờ mở cửa [${d.GioMo} – ${d.GioDong}]!`, 400);
       }
       const soVe = parseInt(pick(it, "SoLuongVeDDDV") ?? 1, 10);

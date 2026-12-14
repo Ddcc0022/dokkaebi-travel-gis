@@ -220,6 +220,8 @@ export async function loadGisDataset(db) {
     const xp = xpMap[d.MaXP] || {};
     return {
       ...d,
+      GioMo: d.GioMo ? String(d.GioMo).trim().slice(0, 5) : d.GioMo,
+      GioDong: d.GioDong ? String(d.GioDong).trim().slice(0, 5) : d.GioDong,
       ViDo: pt.lat,
       KinhDo: pt.lng,
       TenLoaiDDDV: loai.TenLoaiDDDV || d.MaLoaiDDDV,

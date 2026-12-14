@@ -306,7 +306,7 @@ namespace DokkaebiApp
             string gm = NormTime(gioMo);
             string gdo = NormTime(gioDong);
             if (!string.IsNullOrEmpty(gm) && !string.IsNullOrEmpty(gdo) &&
-                (string.Compare(gd, gm, StringComparison.Ordinal) < 0 || string.Compare(gd, gdo, StringComparison.Ordinal) > 0))
+                (TravelAlgorithms.ToPhut(gd) < TravelAlgorithms.ToPhut(gm) || TravelAlgorithms.ToPhut(gd) > TravelAlgorithms.ToPhut(gdo)))
             {
                 throw new ApiException("R12: Giờ đến (" + gd + ") tại [" + label + "] phải nằm trong khung giờ mở cửa [" + gm + " – " + gdo + "]!", 400);
             }
