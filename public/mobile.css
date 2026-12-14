@@ -669,26 +669,36 @@
     height: calc(100dvh - 56px - 64px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
   .gis-toolbar {
-    padding: 6px 8px;
-    gap: 6px;
-    flex-wrap: wrap;
-    overflow: visible;
+    padding: 5px 8px;
+    gap: 5px;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: hidden;
   }
   .gis-toolbar-group {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 5px;
     width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .gis-toolbar-group::-webkit-scrollbar {
+    display: none;
   }
   .gis-toolbar select {
-    flex: 1 1 130px;
+    flex: 1 1 auto;
+    min-width: 110px;
     max-width: none;
-    min-height: 36px;
+    min-height: 34px;
     font-size: 12px;
   }
   .gis-toolbar .btn-sm {
-    min-height: 36px;
-    padding: 5px 9px;
+    min-height: 34px;
+    padding: 4px 9px;
     font-size: 11.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   #gisToggleLeft,
   #gisToggleRight {
@@ -699,6 +709,9 @@
     grid-template-columns: 1fr;
   }
   .gis-canvas-wrap {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
     height: 100%;
     width: 100%;
   }
