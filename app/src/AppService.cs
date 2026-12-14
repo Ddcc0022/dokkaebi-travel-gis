@@ -885,8 +885,8 @@ namespace DokkaebiApp
                     "SELECT COALESCE(SUM(COALESCE(c.SoLuongVeDDDV,1)*COALESCE(d.GiaVe,0)),0) " +
                     "FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV"), 0.0), 0);
                 kTongTienDVDK = Math.Round(TravelAlgorithms.Dbl(_db.Scalar(
-                    "SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK,0)*COALESCE(l.ChiPhi,0) END),0) " +
-                    "FROM ChiTietLichTrinh c INNER JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK"), 0.0), 0);
+                    "SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(l.ChiPhi,0)),0) " +
+                    "FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK"), 0.0), 0);
                 kSuCo = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM ChiTietLichTrinh WHERE GioDen IS NULL OR TRIM(GioDen)=''"), 0);
             }
             else if (Session.IsKH && !string.IsNullOrEmpty(Session.MaKH))
@@ -902,9 +902,9 @@ namespace DokkaebiApp
                     "INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " +
                     "WHERE lt.MaKH=?", Session.MaKH), 0.0), 0);
                 kTongTienDVDK = Math.Round(TravelAlgorithms.Dbl(_db.Scalar(
-                    "SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK,0)*COALESCE(l.ChiPhi,0) END),0) " +
-                    "FROM ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT " +
-                    "INNER JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK " +
+                    "SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(l.ChiPhi,0)),0) " +
+                    "FROM sys_ChiTietDVDK s INNER JOIN LichTrinh lt ON s.MaLT=lt.MaLT " +
+                    "INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK " +
                     "WHERE lt.MaKH=?", Session.MaKH), 0.0), 0);
                 kSuCo = TravelAlgorithms.IntVal(_db.Scalar(
                     "SELECT COUNT(*) FROM ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT " +
@@ -1201,39 +1201,65 @@ namespace DokkaebiApp
         {
             var rows = _db.Query(
                 "SELECT c.MaLT, k.HoKH || ' ' || k.TenKH AS TenKH, k.HoKH || ' ' || k.TenKH AS HoTenKH, k.HoKH || ' ' || k.TenKH AS TenKhach, " +
-                "c.ThuTu, c.NgayThamQuan, c.GioDen, COALESCE(c.SoLuongVeDDDV,1) AS SoLuongVeDDDV, c.MaDVDK, COALESCE(c.SoLuongDVDK,0) AS SoLuongDVDK, " +
+                "c.ThuTu, c.NgayThamQuan, c.GioDen, COALESCE(c.SoLuongVeDDDV,1) AS SoLuongVeDDDV, c.SoLuongDVDK, " +
                 "COALESCE(l.ThoiLuongThamQuan,60) AS ThoiLuongThamQuan, " +
-                "COALESCE(d.GiaVe,0) AS GiaVe, dv.TenDVDK, COALESCE(ldv.ChiPhi,0) AS ChiPhi, lt.NgayBD, lt.NgayKT " +
+                "COALESCE(d.GiaVe,0) AS GiaVe, lt.NgayBD, lt.NgayKT " +
                 "FROM ChiTietLichTrinh c " +
                 "INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT " +
                 "INNER JOIN KhachHang k ON lt.MaKH=k.MaKH " +
                 "INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " +
                 "LEFT JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " +
-                "LEFT JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK " +
-                "LEFT JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " +
                 "WHERE c.MaDDDV=? ORDER BY c.NgayThamQuan DESC, c.MaLT DESC", maDDDV);
+
+            var dvRows = _db.Query(
+                "SELECT s.MaLT, s.MaDVDK, dv.TenDVDK, ldv.TenLoaiDVDK, COALESCE(ldv.ChiPhi,0) AS ChiPhi, s.SoLuongDVDK " +
+                "FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK " +
+                "INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE s.MaDDDV=? ORDER BY s.MaDVDK", maDDDV);
+            var dvByLt = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in dvRows)
+            {
+                string ltKey = Convert.ToString(d["MaLT"] ?? "");
+                if (!dvByLt.ContainsKey(ltKey)) dvByLt[ltKey] = new List<Dictionary<string, object>>();
+                dvByLt[ltKey].Add(d);
+            }
+
             foreach (var r in rows)
             {
+                string ltKey = Convert.ToString(r["MaLT"] ?? "");
                 string gd = Convert.ToString(r["GioDen"] ?? "");
                 string ng = Convert.ToString(r["NgayThamQuan"] ?? "");
                 int slVe = Math.Max(1, TravelAlgorithms.IntVal(r["SoLuongVeDDDV"], 1));
                 double giaVe = Math.Round(TravelAlgorithms.Dbl(r["GiaVe"], 0.0), 0);
                 double thanhTienVe = Math.Round(slVe * giaVe, 0);
-                string maDv = Convert.ToString(r["MaDVDK"] ?? "").Trim();
-                string tenDv = Convert.ToString(r["TenDVDK"] ?? "").Trim();
-                int slDv = !string.IsNullOrEmpty(maDv) ? TravelAlgorithms.IntVal(r["SoLuongDVDK"], 0) : 0;
-                double donGiaDv = !string.IsNullOrEmpty(maDv) ? Math.Round(TravelAlgorithms.Dbl(r["ChiPhi"], 0.0), 0) : 0.0;
-                double thanhTienDv = !string.IsNullOrEmpty(maDv) ? Math.Round(slDv * donGiaDv, 0) : 0.0;
+                var dvDiKems = TravelAlgorithms.NormalizeStopDvDiKems(null, null, dvByLt.ContainsKey(ltKey) ? dvByLt[ltKey] : new List<Dictionary<string, object>>());
+                double thanhTienDv = 0.0;
+                int totalDvQty = 0;
+                var dvNames = new List<string>();
+                foreach (var x in dvDiKems)
+                {
+                    int q = TravelAlgorithms.IntVal(x["SoLuongDVDK"], 1);
+                    totalDvQty += q;
+                    thanhTienDv += TravelAlgorithms.Dbl(x["ThanhTienDVDK"], 0.0);
+                    dvNames.Add(Convert.ToString(x["TenDVDK"] ?? x["MaDVDK"]) + " ×" + q);
+                }
+                thanhTienDv = Math.Round(thanhTienDv, 0);
+                string maDv = dvDiKems.Count > 0 ? Convert.ToString(dvDiKems[0]["MaDVDK"] ?? "") : "";
+                string tenDv = string.Join(", ", dvNames);
+                double donGiaDv = totalDvQty > 0 ? Math.Round(thanhTienDv / totalDvQty, 0) : 0.0;
 
                 r["GioDi"] = !string.IsNullOrEmpty(gd)
                     ? TravelAlgorithms.FmtPhut(TravelAlgorithms.ToPhut(gd) + TravelAlgorithms.IntVal(r["ThoiLuongThamQuan"], 60))
                     : "";
                 r["ThanhTienVe"] = thanhTienVe;
+                r["dvDiKems"] = dvDiKems;
+                r["MaDVDK"] = string.IsNullOrEmpty(maDv) ? null : (object)maDv;
+                r["TenDVDK"] = tenDv;
+                r["SoLuongDVDK"] = totalDvQty > 0 ? (object)totalDvQty : null;
                 r["DonGiaDVDK"] = donGiaDv;
                 r["ThanhTienDVDK"] = thanhTienDv;
                 r["TongThanhTien"] = Math.Round(thanhTienVe + thanhTienDv, 0);
                 r["TrangThai"] = TravelAlgorithms.ComputeStopStatus(ng, gd);
-                r["GhiChu"] = TravelAlgorithms.ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, slDv);
+                r["GhiChu"] = TravelAlgorithms.ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, totalDvQty, dvDiKems);
             }
             return rows;
         }
@@ -1503,7 +1529,7 @@ namespace DokkaebiApp
                 "SELECT lt.MaLT, lt.MaNV, nv.HoNV || ' ' || nv.TenNV AS TenNV, nv.HoNV || ' ' || nv.TenNV AS HoTenNV, lt.NgayBD, lt.NgayKT, lt.QuangDuong, " +
                 "(SELECT COUNT(*) FROM ChiTietLichTrinh c WHERE c.MaLT=lt.MaLT) AS SoDiemDen, " +
                 "(SELECT COALESCE(SUM(COALESCE(c.SoLuongVeDDDV,1)*COALESCE(d.GiaVe,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV WHERE c.MaLT=lt.MaLT) AS TongTienVe, " +
-                "(SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0) END),0) FROM ChiTietLichTrinh c INNER JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE c.MaLT=lt.MaLT) AS TongTienDVDK, " +
+                "(SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0)),0) FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE s.MaLT=lt.MaLT) AS TongTienDVDK, " +
                 "(SELECT COALESCE(SUM(COALESCE(ldd.ThoiLuongThamQuan,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV INNER JOIN LoaiDDDV ldd ON d.MaLoaiDDDV=ldd.MaLoaiDDDV WHERE c.MaLT=lt.MaLT) AS TongThoiGianThamQuan " +
                 "FROM LichTrinh lt INNER JOIN NhanVien nv ON lt.MaNV=nv.MaNV WHERE lt.MaKH=? ORDER BY lt.NgayBD DESC, lt.MaLT DESC", maKH);
             foreach (var t in trips) EnrichItineraryRow(t);
@@ -1802,7 +1828,7 @@ namespace DokkaebiApp
                 "(SELECT COUNT(*) FROM ChiTietLichTrinh c WHERE c.MaLT=lt.MaLT) AS SoDiemDen, " +
                 "(SELECT COUNT(*) FROM ChiTietLichTrinh c WHERE c.MaLT=lt.MaLT AND (c.GioDen IS NULL OR TRIM(c.GioDen)='')) AS SoSuCo, " +
                 "(SELECT COALESCE(SUM(COALESCE(c.SoLuongVeDDDV,1)*COALESCE(d.GiaVe,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV WHERE c.MaLT=lt.MaLT) AS TongTienVe, " +
-                "(SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0) END),0) FROM ChiTietLichTrinh c INNER JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE c.MaLT=lt.MaLT) AS TongTienDVDK, " +
+                "(SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0)),0) FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE s.MaLT=lt.MaLT) AS TongTienDVDK, " +
                 "(SELECT COALESCE(SUM(COALESCE(ldd.ThoiLuongThamQuan,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV INNER JOIN LoaiDDDV ldd ON d.MaLoaiDDDV=ldd.MaLoaiDDDV WHERE c.MaLT=lt.MaLT) AS TongThoiGianThamQuan " +
                 "FROM LichTrinh lt " +
                 "INNER JOIN KhachHang k ON lt.MaKH=k.MaKH " +
@@ -1840,17 +1866,28 @@ namespace DokkaebiApp
         {
             var items = _db.Query(
                 "SELECT c.MaLT, c.MaDDDV, c.ThuTu, c.NgayThamQuan, c.GioDen, " +
-                "COALESCE(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV, c.MaDVDK, c.SoLuongDVDK, " +
+                "COALESCE(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV, c.SoLuongDVDK, " +
                 "d.TenDDDV, d.MaLoaiDDDV, d.MaXP, d.GioMo, d.GioDong, d.ShapeDDDV, COALESCE(d.GiaVe, 0) AS GiaVe, " +
-                "l.TenLoaiDDDV, l.ThoiLuongThamQuan, x.TenXP, " +
-                "dv.TenDVDK, COALESCE(ldv.ChiPhi, 0) AS ChiPhi " +
+                "l.TenLoaiDDDV, l.ThoiLuongThamQuan, x.TenXP " +
                 "FROM ChiTietLichTrinh c " +
                 "INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " +
                 "INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " +
                 "INNER JOIN XaPhuong x ON d.MaXP=x.MaXP " +
-                "LEFT JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK " +
-                "LEFT JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " +
                 "WHERE c.MaLT=? ORDER BY COALESCE(c.ThuTu, 999), c.NgayThamQuan, c.GioDen, c.MaDDDV", maLT);
+
+            var allDvRows = _db.Query(
+                "SELECT s.MaDDDV, s.MaDVDK, dv.TenDVDK, ldv.TenLoaiDVDK, COALESCE(ldv.ChiPhi, 0) AS ChiPhi, s.SoLuongDVDK " +
+                "FROM sys_ChiTietDVDK s " +
+                "INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK " +
+                "INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " +
+                "WHERE s.MaLT=? ORDER BY s.MaDVDK", maLT);
+            var dvByStop = new Dictionary<string, List<Dictionary<string, object>>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in allDvRows)
+            {
+                string ddKey = Convert.ToString(d["MaDDDV"] ?? "");
+                if (!dvByStop.ContainsKey(ddKey)) dvByStop[ddKey] = new List<Dictionary<string, object>>();
+                dvByStop[ddKey].Add(d);
+            }
 
             double la = TravelAlgorithms.StartLat, ln = TravelAlgorithms.StartLng;
             string prevNg = null;
@@ -1858,6 +1895,7 @@ namespace DokkaebiApp
             foreach (var r in items)
             {
                 EnrichDestinationRow(r);
+                string ddKey = Convert.ToString(r["MaDDDV"] ?? "");
                 string gd = Convert.ToString(r["GioDen"] ?? "");
                 string ng = Convert.ToString(r["NgayThamQuan"] ?? "");
                 int tl = Math.Max(1, TravelAlgorithms.IntVal(r["ThoiLuongThamQuan"], 60));
@@ -1867,24 +1905,38 @@ namespace DokkaebiApp
                 double giaVe = TravelAlgorithms.Dbl(r["GiaVe"], 0.0);
                 double thanhTienVe = Math.Round(slVe * giaVe, 0);
 
-                string maDv = Convert.ToString(r["MaDVDK"] ?? "").Trim();
-                string tenDv = Convert.ToString(r["TenDVDK"] ?? "").Trim();
-                int slDv = !string.IsNullOrEmpty(maDv) ? TravelAlgorithms.IntVal(r["SoLuongDVDK"], 0) : 0;
-                double donGiaDv = !string.IsNullOrEmpty(maDv) ? Math.Round(TravelAlgorithms.Dbl(r["ChiPhi"], 0.0), 0) : 0.0;
-                double thanhTienDv = !string.IsNullOrEmpty(maDv) ? Math.Round(slDv * donGiaDv, 0) : 0.0;
+                var dvDiKems = TravelAlgorithms.NormalizeStopDvDiKems(
+                    null, null, dvByStop.ContainsKey(ddKey) ? dvByStop[ddKey] : new List<Dictionary<string, object>>());
+                double thanhTienDv = 0.0;
+                int totalDvQty = 0;
+                var dvNames = new List<string>();
+                foreach (var x in dvDiKems)
+                {
+                    int q = TravelAlgorithms.IntVal(x["SoLuongDVDK"], 1);
+                    totalDvQty += q;
+                    thanhTienDv += TravelAlgorithms.Dbl(x["ThanhTienDVDK"], 0.0);
+                    dvNames.Add(Convert.ToString(x["TenDVDK"] ?? x["MaDVDK"]) + " ×" + q);
+                }
+                thanhTienDv = Math.Round(thanhTienDv, 0);
+                var firstDv = dvDiKems.Count > 0 ? dvDiKems[0] : null;
+                string maDv = firstDv != null ? Convert.ToString(firstDv["MaDVDK"] ?? "") : "";
+                string tenDv = string.Join(", ", dvNames);
+                double donGiaDv = totalDvQty > 0 ? Math.Round(thanhTienDv / totalDvQty, 0) : 0.0;
                 double tongThanhTien = Math.Round(thanhTienVe + thanhTienDv, 0);
 
                 r["SoLuongVeDDDV"] = slVe;
                 r["ThanhTienVe"] = thanhTienVe;
+                r["dvDiKems"] = dvDiKems;
                 r["MaDVDK"] = string.IsNullOrEmpty(maDv) ? null : (object)maDv;
-                r["TenDVDK"] = string.IsNullOrEmpty(maDv) ? "" : tenDv;
-                r["SoLuongDVDK"] = string.IsNullOrEmpty(maDv) ? null : (object)slDv;
+                r["TenDVDK"] = tenDv;
+                r["TenLoaiDVDK"] = firstDv != null ? Convert.ToString(firstDv["TenLoaiDVDK"] ?? "") : "";
+                r["SoLuongDVDK"] = totalDvQty > 0 ? (object)totalDvQty : null;
                 r["DonGiaDVDK"] = donGiaDv;
                 r["ChiPhi"] = donGiaDv;
                 r["ThanhTienDVDK"] = thanhTienDv;
                 r["TongThanhTien"] = tongThanhTien;
                 r["TrangThai"] = TravelAlgorithms.ComputeStopStatus(ng, gd);
-                r["GhiChu"] = TravelAlgorithms.ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, slDv);
+                r["GhiChu"] = TravelAlgorithms.ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, totalDvQty, dvDiKems);
 
                 if (!string.IsNullOrEmpty(ng))
                 {
@@ -2068,21 +2120,40 @@ namespace DokkaebiApp
                             throw new ApiException("R12: Số lượng vé điểm đến (SoLuongVeDDDV) tại [" + rMaDD + "] phải lớn hơn 0!");
                     }
 
-                    // FK_ChiTiet_DVDiKem & R15: MaDVDK != null => SoLuongDVDK > 0
-                    string rMaDv = S(rawSt, "MaDVDK");
-                    if (!string.IsNullOrEmpty(rMaDv))
+                    // FK sys_ChiTietDVDK -> DVDiKem & R15: SoLuongDVDK > 0
+                    var rawDvIe = (rawSt.ContainsKey("dvDiKems") ? rawSt["dvDiKems"] : null) as System.Collections.IEnumerable;
+                    if (rawDvIe != null && !(rawSt["dvDiKems"] is string))
                     {
-                        if (_db.QueryOne("SELECT MaDVDK FROM DVDiKem WHERE MaDVDK=?", rMaDv) == null)
-                            throw new ApiException("Dịch vụ đi kèm [" + rMaDv + "] không tồn tại trong danh mục DVDiKem!", 400);
-                        int slDvVal = HasNonEmpty(rawSt, "SoLuongDVDK")
-                            ? TravelAlgorithms.IntVal(rawSt["SoLuongDVDK"], 0)
-                            : (HasNonEmpty(rawSt, "SoLuongDV") ? TravelAlgorithms.IntVal(rawSt["SoLuongDV"], 0) : 0);
-                        if (slDvVal <= 0)
-                            throw new ApiException("R15: Khi đặt dịch vụ đi kèm (" + rMaDv + "), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        foreach (var dvObj in rawDvIe)
+                        {
+                            var dvDict = dvObj as IDictionary<string, object>;
+                            if (dvDict == null) continue;
+                            string dvId = dvDict.ContainsKey("MaDVDK") ? Convert.ToString(dvDict["MaDVDK"] ?? "").Trim() : "";
+                            if (string.IsNullOrEmpty(dvId)) continue;
+                            if (_db.QueryOne("SELECT MaDVDK FROM DVDiKem WHERE MaDVDK=?", dvId) == null)
+                                throw new ApiException("Dịch vụ đi kèm [" + dvId + "] không tồn tại trong danh mục DVDiKem!", 400);
+                            int qDv = dvDict.ContainsKey("SoLuongDVDK") ? TravelAlgorithms.IntVal(dvDict["SoLuongDVDK"], 0) : 0;
+                            if (qDv <= 0)
+                                throw new ApiException("R15: Khi đặt dịch vụ đi kèm (" + dvId + "), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        }
                     }
-                    else if (HasNonEmpty(rawSt, "SoLuongDVDK") && TravelAlgorithms.IntVal(rawSt["SoLuongDVDK"], 0) <= 0)
+                    else
                     {
-                        throw new ApiException("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        string rMaDv = S(rawSt, "MaDVDK");
+                        if (!string.IsNullOrEmpty(rMaDv))
+                        {
+                            if (_db.QueryOne("SELECT MaDVDK FROM DVDiKem WHERE MaDVDK=?", rMaDv) == null)
+                                throw new ApiException("Dịch vụ đi kèm [" + rMaDv + "] không tồn tại trong danh mục DVDiKem!", 400);
+                            int slDvVal = HasNonEmpty(rawSt, "SoLuongDVDK")
+                                ? TravelAlgorithms.IntVal(rawSt["SoLuongDVDK"], 0)
+                                : (HasNonEmpty(rawSt, "SoLuongDV") ? TravelAlgorithms.IntVal(rawSt["SoLuongDV"], 0) : 0);
+                            if (slDvVal <= 0)
+                                throw new ApiException("R15: Khi đặt dịch vụ đi kèm (" + rMaDv + "), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        }
+                        else if (HasNonEmpty(rawSt, "SoLuongDVDK") && TravelAlgorithms.IntVal(rawSt["SoLuongDVDK"], 0) <= 0)
+                        {
+                            throw new ApiException("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        }
                     }
                 }
             }
@@ -2181,14 +2252,34 @@ namespace DokkaebiApp
                         object ngTQ = NStr(st, "NgayThamQuan");
                         object gDen = HasNonEmpty(st, "GioDen") ? (object)NormTime(S(st, "GioDen")) : null;
                         int slVeVal = HasNonEmpty(st, "SoLuongVeDDDV") ? Math.Max(1, TravelAlgorithms.IntVal(st["SoLuongVeDDDV"], 1)) : 1;
-                        string maDvVal = S(st, "MaDVDK");
-                        object maDvDb = string.IsNullOrEmpty(maDvVal) ? null : (object)maDvVal;
-                        object slDvDb = string.IsNullOrEmpty(maDvVal) ? null : (object)Math.Max(1, TravelAlgorithms.IntVal(st.ContainsKey("SoLuongDVDK") ? st["SoLuongDVDK"] : null, 1));
+                        var dvList = (st.ContainsKey("dvDiKems") ? st["dvDiKems"] : null) as List<Dictionary<string, object>>;
+                        int totalDvQty = 0;
+                        if (dvList != null)
+                        {
+                            foreach (var dvItem in dvList)
+                                totalDvQty += Math.Max(1, TravelAlgorithms.IntVal(dvItem["SoLuongDVDK"], 1));
+                        }
+                        object slDvDb = totalDvQty > 0 ? (object)totalDvQty : null;
 
                         tx.Execute(
-                            "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) " +
-                            "VALUES (?,?,?,?,?,?,?,?)",
-                            maDD, ma, ttVal, ngTQ, gDen, slVeVal, maDvDb, slDvDb);
+                            "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) " +
+                            "VALUES (?,?,?,?,?,?,?)",
+                            maDD, ma, ttVal, ngTQ, gDen, slVeVal, slDvDb);
+
+                        if (dvList != null)
+                        {
+                            foreach (var dvItem in dvList)
+                            {
+                                string maDvItem = Convert.ToString(dvItem["MaDVDK"] ?? "").Trim();
+                                int qDvItem = Math.Max(1, TravelAlgorithms.IntVal(dvItem["SoLuongDVDK"], 1));
+                                if (!string.IsNullOrEmpty(maDvItem))
+                                {
+                                    tx.Execute(
+                                        "INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?)",
+                                        ma, maDD, maDvItem, qDvItem);
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -2261,7 +2352,6 @@ namespace DokkaebiApp
             if (!string.IsNullOrEmpty(gioDen))
                 ValidateArrivalTimeR12(gioDen, Convert.ToString(ddRow["GioMo"] ?? ""), Convert.ToString(ddRow["GioDong"] ?? ""), maDD);
 
-            object maDvDb = null;
             object slDvDb = null;
             if (!string.IsNullOrEmpty(maDVDK))
             {
@@ -2269,7 +2359,6 @@ namespace DokkaebiApp
                     throw new ApiException("Dịch vụ đi kèm [" + maDVDK + "] không tồn tại trong danh mục DVDiKem!", 400);
                 if (slDVDK <= 0)
                     throw new ApiException("R15: Khi đặt dịch vụ đi kèm (" + maDVDK + "), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
-                maDvDb = maDVDK;
                 slDvDb = slDVDK;
             }
             else if (HasNonEmpty(body, "SoLuongDVDK") && slDVDK <= 0)
@@ -2277,10 +2366,19 @@ namespace DokkaebiApp
                 throw new ApiException("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải lớn hơn 0!", 400);
             }
 
-            _db.Execute(
-                "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?,?,?,?,?)",
-                maDD, maLT, thuTu, string.IsNullOrEmpty(ngTQ) ? null : ngTQ,
-                string.IsNullOrEmpty(gioDen) ? null : NormTime(gioDen), slVe, maDvDb, slDvDb);
+            _db.RunTransaction(tx =>
+            {
+                tx.Execute(
+                    "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) VALUES (?,?,?,?,?,?,?)",
+                    maDD, maLT, thuTu, string.IsNullOrEmpty(ngTQ) ? null : ngTQ,
+                    string.IsNullOrEmpty(gioDen) ? null : NormTime(gioDen), slVe, slDvDb);
+                if (!string.IsNullOrEmpty(maDVDK))
+                {
+                    tx.Execute(
+                        "INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?)",
+                        maLT, maDD, maDVDK, slDVDK);
+                }
+            });
             return new Dictionary<string, object> { { "message", "Đã thêm điểm đến [" + maDD + "] vào lịch trình [" + maLT + "]." } };
         }
 
@@ -2504,62 +2602,115 @@ namespace DokkaebiApp
 
             string action = S(body, "action").ToLowerInvariant();
             string maDVDK = S(body, "MaDVDK");
-            if (action == "cancel" || action == "remove" || action == "clear")
+            bool hasArrayPayload = body.ContainsKey("dvDiKems") && body["dvDiKems"] is System.Collections.IEnumerable && !(body["dvDiKems"] is string);
+            bool replaceAll = body.ContainsKey("replace") && body["replace"] != null && Convert.ToBoolean(body["replace"]);
+            string msg;
+
+            if (action == "clear")
             {
-                _db.Execute("UPDATE ChiTietLichTrinh SET MaDVDK=NULL, SoLuongDVDK=NULL WHERE MaLT=? AND MaDDDV=?", maLT, maDD);
-                double tv = TravelAlgorithms.TongTienVe(_db, maLT);
-                double td = TravelAlgorithms.TongTienDVDK(_db, maLT);
-                return new Dictionary<string, object>
+                _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=? AND MaDDDV=?", maLT, maDD);
+                msg = "Đã xóa toàn bộ dịch vụ đi kèm tại điểm [" + maDD + "].";
+            }
+            else if (action == "cancel" || action == "remove")
+            {
+                if (!string.IsNullOrEmpty(maDVDK))
                 {
-                    { "MaLT", maLT },
-                    { "MaDDDV", maDD },
-                    { "MaDVDK", null },
-                    { "SoLuongDVDK", null },
-                    { "ThanhTienDVDK", 0.0 },
-                    { "TongTienVe", tv },
-                    { "TongTienDVDK", td },
-                    { "TongChiPhi", Math.Round(tv + td, 0) },
-                    { "message", "Đã hủy dịch vụ đi kèm tại điểm [" + maDD + "]." }
-                };
+                    _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=? AND MaDDDV=? AND MaDVDK=?", maLT, maDD, maDVDK);
+                    msg = "Đã hủy dịch vụ [" + maDVDK + "] tại điểm [" + maDD + "].";
+                }
+                else
+                {
+                    _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=? AND MaDDDV=?", maLT, maDD);
+                    msg = "Đã hủy dịch vụ đi kèm tại điểm [" + maDD + "].";
+                }
+            }
+            else if (hasArrayPayload || replaceAll)
+            {
+                var toSave = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                if (hasArrayPayload)
+                {
+                    foreach (var obj in (System.Collections.IEnumerable)body["dvDiKems"])
+                    {
+                        var d = obj as IDictionary<string, object>;
+                        if (d == null) continue;
+                        string m = d.ContainsKey("MaDVDK") ? Convert.ToString(d["MaDVDK"] ?? "").Trim() : "";
+                        if (string.IsNullOrEmpty(m)) continue;
+                        if (_db.QueryOne("SELECT MaDVDK FROM DVDiKem WHERE MaDVDK=?", m) == null)
+                            throw new ApiException("Dịch vụ đi kèm [" + m + "] không tồn tại trong danh mục DVDiKem!", 400);
+                        int q = d.ContainsKey("SoLuongDVDK") ? TravelAlgorithms.IntVal(d["SoLuongDVDK"], 0) : 0;
+                        if (q <= 0)
+                            throw new ApiException("R15: Khi đặt dịch vụ đi kèm (" + m + "), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
+                        toSave[m] = q;
+                    }
+                }
+                _db.RunTransaction(tx =>
+                {
+                    tx.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=? AND MaDDDV=?", maLT, maDD);
+                    foreach (var kv in toSave)
+                        tx.Execute("INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?)", maLT, maDD, kv.Key, kv.Value);
+                });
+                msg = "Đã cập nhật " + toSave.Count + " dịch vụ đi kèm cho chặng [" + maDD + "]!";
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(maDVDK))
+                    throw new ApiException("Vui lòng chọn Dịch vụ đi kèm (MaDVDK)!", 400);
+                var dvRow = _db.QueryOne(
+                    "SELECT dv.MaDVDK, dv.TenDVDK, COALESCE(l.ChiPhi, 0) AS ChiPhi " +
+                    "FROM DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK WHERE dv.MaDVDK=?", maDVDK);
+                if (dvRow == null)
+                    throw new ApiException("Dịch vụ đi kèm [" + maDVDK + "] không tồn tại trong danh mục DVDiKem!", 400);
+                int slDVDK = HasNonEmpty(body, "SoLuongDVDK")
+                    ? TravelAlgorithms.IntVal(body["SoLuongDVDK"], 0)
+                    : (HasNonEmpty(body, "SoLuongDV") ? TravelAlgorithms.IntVal(body["SoLuongDV"], 0) : 0);
+                if (slDVDK <= 0)
+                    throw new ApiException("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải lớn hơn 0!", 400);
+
+                _db.Execute(
+                    "INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?) " +
+                    "ON CONFLICT(MaLT, MaDDDV, MaDVDK) DO UPDATE SET SoLuongDVDK=excluded.SoLuongDVDK",
+                    maLT, maDD, maDVDK, slDVDK);
+                msg = "Đã đặt dịch vụ [" + dvRow["TenDVDK"] + "] x" + slDVDK + " cho chặng [" + maDD + "]!";
             }
 
-            if (string.IsNullOrEmpty(maDVDK))
-                throw new ApiException("Vui lòng chọn Dịch vụ đi kèm (MaDVDK)!", 400);
+            var stopDvRows = _db.Query(
+                "SELECT s.MaDVDK, dv.TenDVDK, l.TenLoaiDVDK, COALESCE(l.ChiPhi, 0) AS ChiPhi, s.SoLuongDVDK " +
+                "FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK " +
+                "WHERE s.MaLT=? AND s.MaDDDV=? ORDER BY s.MaDVDK", maLT, maDD);
+            var dvDiKems = TravelAlgorithms.NormalizeStopDvDiKems(null, null, stopDvRows);
+            int sumQty = 0;
+            double stopThanhTienDv = 0.0;
+            var names = new List<string>();
+            foreach (var x in dvDiKems)
+            {
+                int q = TravelAlgorithms.IntVal(x["SoLuongDVDK"], 1);
+                sumQty += q;
+                stopThanhTienDv += TravelAlgorithms.Dbl(x["ThanhTienDVDK"], 0.0);
+                names.Add(Convert.ToString(x["TenDVDK"] ?? x["MaDVDK"]) + " ×" + q);
+            }
+            _db.Execute("UPDATE ChiTietLichTrinh SET SoLuongDVDK=? WHERE MaLT=? AND MaDDDV=?",
+                sumQty > 0 ? (object)sumQty : null, maLT, maDD);
 
-            var dvRow = _db.QueryOne(
-                "SELECT dv.MaDVDK, dv.TenDVDK, COALESCE(l.ChiPhi, 0) AS ChiPhi " +
-                "FROM DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK WHERE dv.MaDVDK=?", maDVDK);
-            if (dvRow == null)
-                throw new ApiException("Dịch vụ đi kèm [" + maDVDK + "] không tồn tại trong danh mục DVDiKem!", 400);
-
-            int slDVDK = HasNonEmpty(body, "SoLuongDVDK")
-                ? TravelAlgorithms.IntVal(body["SoLuongDVDK"], 0)
-                : (HasNonEmpty(body, "SoLuongDV") ? TravelAlgorithms.IntVal(body["SoLuongDV"], 0) : 0);
-            if (slDVDK <= 0)
-                throw new ApiException("R15: Khi đặt dịch vụ đi kèm (MaDVDK), số lượng (SoLuongDVDK) phải lớn hơn 0!", 400);
-
-            _db.Execute("UPDATE ChiTietLichTrinh SET MaDVDK=?, SoLuongDVDK=? WHERE MaLT=? AND MaDDDV=?",
-                maDVDK, slDVDK, maLT, maDD);
-
-            double donGia = Math.Round(TravelAlgorithms.Dbl(dvRow["ChiPhi"], 0.0), 0);
-            double thanhTienDv = Math.Round(slDVDK * donGia, 0);
             double tongTienVe = TravelAlgorithms.TongTienVe(_db, maLT);
             double tongTienDv = TravelAlgorithms.TongTienDVDK(_db, maLT);
             double tongChiPhi = Math.Round(tongTienVe + tongTienDv, 0);
+            var first = dvDiKems.Count > 0 ? dvDiKems[0] : null;
+            double avgDonGia = sumQty > 0 ? Math.Round(stopThanhTienDv / sumQty, 0) : 0.0;
 
             return new Dictionary<string, object>
             {
                 { "MaLT", maLT },
                 { "MaDDDV", maDD },
-                { "MaDVDK", maDVDK },
-                { "TenDVDK", dvRow["TenDVDK"] },
-                { "SoLuongDVDK", slDVDK },
-                { "DonGiaDVDK", donGia },
-                { "ThanhTienDVDK", thanhTienDv },
+                { "dvDiKems", dvDiKems },
+                { "MaDVDK", first != null ? first["MaDVDK"] : null },
+                { "TenDVDK", string.Join(", ", names) },
+                { "SoLuongDVDK", sumQty > 0 ? (object)sumQty : null },
+                { "DonGiaDVDK", avgDonGia },
+                { "ThanhTienDVDK", Math.Round(stopThanhTienDv, 0) },
                 { "TongTienVe", tongTienVe },
                 { "TongTienDVDK", tongTienDv },
                 { "TongChiPhi", tongChiPhi },
-                { "message", "Đã đặt dịch vụ [" + dvRow["TenDVDK"] + "] x" + slDVDK + " cho chặng [" + maDD + "]!" }
+                { "message", msg }
             };
         }
 
@@ -2726,9 +2877,10 @@ namespace DokkaebiApp
             else if (pa == "THAY")
             {
                 var oldStop = _db.QueryOne(
-                    "SELECT ThuTu, NgayThamQuan, GioDen, COALESCE(SoLuongVeDDDV, 1) AS SoLuongVeDDDV, MaDVDK, SoLuongDVDK " +
+                    "SELECT ThuTu, NgayThamQuan, GioDen, COALESCE(SoLuongVeDDDV, 1) AS SoLuongVeDDDV, SoLuongDVDK " +
                     "FROM ChiTietLichTrinh WHERE MaLT=? AND MaDDDV=?",
                     maLT, ddCu);
+                var oldDvs = _db.Query("SELECT MaDVDK, SoLuongDVDK FROM sys_ChiTietDVDK WHERE MaLT=? AND MaDDDV=?", maLT, ddCu);
 
                 string ngTQ = oldStop != null ? Convert.ToString(oldStop["NgayThamQuan"] ?? "") : "";
                 if (string.IsNullOrEmpty(ngTQ) || string.Compare(ngTQ, ngayBD, StringComparison.Ordinal) < 0 || string.Compare(ngTQ, ngayKT, StringComparison.Ordinal) > 0)
@@ -2751,19 +2903,23 @@ namespace DokkaebiApp
                     : TravelAlgorithms.IntVal(_db.Scalar("SELECT COALESCE(MAX(ThuTu),0) FROM ChiTietLichTrinh WHERE MaLT=?", maLT), 0) + 1;
                 if (keptOrder <= 0) keptOrder = 1;
                 int keptVe = oldStop != null ? Math.Max(1, TravelAlgorithms.IntVal(oldStop["SoLuongVeDDDV"], 1)) : 1;
-                object keptDv = oldStop != null ? oldStop["MaDVDK"] : null;
-                object keptSlDv = (keptDv != null && oldStop["SoLuongDVDK"] != null && TravelAlgorithms.IntVal(oldStop["SoLuongDVDK"], 0) > 0)
-                    ? (object)TravelAlgorithms.IntVal(oldStop["SoLuongDVDK"], 1)
-                    : null;
-                if (keptDv != null && keptSlDv == null) keptSlDv = 1;
+                int keptDvSum = 0;
+                foreach (var od in oldDvs) keptDvSum += Math.Max(1, TravelAlgorithms.IntVal(od["SoLuongDVDK"], 1));
+                object keptSlDv = keptDvSum > 0 ? (object)keptDvSum : null;
 
                 _db.RunTransaction(tx =>
                 {
                     tx.Execute("DELETE FROM ChiTietLichTrinh WHERE MaLT=? AND MaDDDV=?", maLT, ddCu);
                     tx.Execute(
-                        "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) " +
-                        "VALUES (?,?,?,?,?,?,?,?)",
-                        ddMoi, maLT, keptOrder, string.IsNullOrEmpty(ngTQ) ? null : ngTQ, newGioDen, keptVe, keptDv, keptSlDv);
+                        "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) " +
+                        "VALUES (?,?,?,?,?,?,?)",
+                        ddMoi, maLT, keptOrder, string.IsNullOrEmpty(ngTQ) ? null : ngTQ, newGioDen, keptVe, keptSlDv);
+                    foreach (var od in oldDvs)
+                    {
+                        tx.Execute(
+                            "INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,?)",
+                            maLT, ddMoi, od["MaDVDK"], Math.Max(1, TravelAlgorithms.IntVal(od["SoLuongDVDK"], 1)));
+                    }
                 });
 
                 if (doReopt)
@@ -3287,8 +3443,8 @@ namespace DokkaebiApp
                 int keptVe = oldSt != null ? Math.Max(1, TravelAlgorithms.IntVal(oldSt.ContainsKey("SoLuongVeDDDV") ? oldSt["SoLuongVeDDDV"] : 1, 1)) : 1;
                 string keptNg = oldSt != null ? S(oldSt, "NgayThamQuan") : S(draft, "NgayBD");
                 string keptGd = oldSt != null ? S(oldSt, "GioDen") : "";
-                object keptDv = oldSt != null && oldSt.ContainsKey("MaDVDK") ? oldSt["MaDVDK"] : null;
-                object keptSlDv = oldSt != null && oldSt.ContainsKey("SoLuongDVDK") ? oldSt["SoLuongDVDK"] : null;
+                object keptDv = null;
+                object keptSlDv = null;
 
                 if (oldSt != null) stops.Remove(oldSt);
                 stops.Add(new Dictionary<string, object>
@@ -3298,6 +3454,7 @@ namespace DokkaebiApp
                     { "NgayThamQuan", keptNg },
                     { "GioDen", keptGd },
                     { "SoLuongVeDDDV", keptVe },
+                    { "dvDiKems", new List<Dictionary<string, object>>() },
                     { "MaDVDK", keptDv },
                     { "SoLuongDVDK", keptSlDv }
                 });
@@ -3982,14 +4139,15 @@ namespace DokkaebiApp
                     "COUNT(c.MaDDDV) AS [Số lượt tham quan], " +
                     "COALESCE(SUM(COALESCE(c.SoLuongVeDDDV, 1)), 0) AS [Tổng vé], " +
                     "ROUND(COALESCE(SUM(COALESCE(c.SoLuongVeDDDV, 1) * COALESCE(d.GiaVe, 0)), 0), 0) AS [Doanh thu vé dự kiến (đ)], " +
-                    "ROUND(COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK, 0) * COALESCE(ldv.ChiPhi, 0) END), 0), 0) AS [Doanh thu DV đi kèm (đ)], " +
-                    "ROUND(COALESCE(SUM(COALESCE(c.SoLuongVeDDDV, 1) * COALESCE(d.GiaVe, 0) + CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK, 0) * COALESCE(ldv.ChiPhi, 0) END), 0), 0) AS [Tổng doanh thu dự kiến (đ)] " +
+                    "ROUND(COALESCE(SUM(COALESCE(dvagg.DvRev, 0)), 0), 0) AS [Doanh thu DV đi kèm (đ)], " +
+                    "ROUND(COALESCE(SUM(COALESCE(c.SoLuongVeDDDV, 1) * COALESCE(d.GiaVe, 0) + COALESCE(dvagg.DvRev, 0)), 0), 0) AS [Tổng doanh thu dự kiến (đ)] " +
                     "FROM ChiTietLichTrinh c " +
                     "INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT " +
                     "INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " +
                     "INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " +
-                    "LEFT JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK " +
-                    "LEFT JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " +
+                    "LEFT JOIN (SELECT s.MaLT, s.MaDDDV, SUM(COALESCE(s.SoLuongDVDK, 0) * COALESCE(ldv.ChiPhi, 0)) AS DvRev " +
+                    "  FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " +
+                    "  GROUP BY s.MaLT, s.MaDDDV) dvagg ON dvagg.MaLT=c.MaLT AND dvagg.MaDDDV=c.MaDDDV " +
                     "WHERE 1=1 ");
                 var prms = new List<object>();
                 if (!string.IsNullOrEmpty(tu)) { sb.Append("AND COALESCE(c.NgayThamQuan, lt.NgayBD)>=? "); prms.Add(tu); }
@@ -4060,7 +4218,7 @@ namespace DokkaebiApp
                 "nv.HoNV || ' ' || nv.TenNV AS HoTenNV, nv.HoNV || ' ' || nv.TenNV AS TenNV, lt.NgayBD, lt.NgayKT, lt.QuangDuong, " +
                 "(SELECT COUNT(*) FROM ChiTietLichTrinh c WHERE c.MaLT=lt.MaLT) AS SoDiemDen, " +
                 "(SELECT COALESCE(SUM(COALESCE(c.SoLuongVeDDDV,1)*COALESCE(d.GiaVe,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV WHERE c.MaLT=lt.MaLT) AS TongTienVe, " +
-                "(SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0) END),0) FROM ChiTietLichTrinh c INNER JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE c.MaLT=lt.MaLT) AS TongTienDVDK, " +
+                "(SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0)),0) FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE s.MaLT=lt.MaLT) AS TongTienDVDK, " +
                 "(SELECT COALESCE(SUM(COALESCE(ldd.ThoiLuongThamQuan,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV INNER JOIN LoaiDDDV ldd ON d.MaLoaiDDDV=ldd.MaLoaiDDDV WHERE c.MaLT=lt.MaLT) AS TongThoiGianThamQuan " +
                 "FROM LichTrinh lt INNER JOIN KhachHang k ON lt.MaKH=k.MaKH INNER JOIN NhanVien nv ON lt.MaNV=nv.MaNV ORDER BY lt.NgayBD DESC, lt.MaLT DESC");
             foreach (var t in summaryTrips) EnrichItineraryRow(t);

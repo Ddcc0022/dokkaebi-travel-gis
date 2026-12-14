@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""
-Xuat toan bo 11 bang ERD chuan (54 cot, SPEC v9), 11 khoa ngoai, 15 rang buoc toan ven phi khoa R1-R15
-va du lieu thuc te tu d:\prjBtnhom\DokkaebiTravel.accdb sang SQLite doc lap: d:\prjBtnhom\app\DokkaebiTravel.db
+Xuat toan bo 11 bang ERD chuan (53 cot, SPEC v9), 10 khoa ngoai, 15 rang buoc toan ven phi khoa R1-R15
+cung cac bang he thong van hanh (sys_TaiKhoan, sys_ViTriLive, sys_ChiTietDVDK) tu d:\prjBtnhom\DokkaebiTravel.accdb sang SQLite doc lap: d:\prjBtnhom\app\DokkaebiTravel.db
 """
 import gc
 import os
@@ -166,14 +166,11 @@ CREATE TABLE ChiTietLichTrinh (
     ThuTu INTEGER CONSTRAINT R11_ChiTiet_ThuTu CHECK (ThuTu IS NULL OR ThuTu > 0),
     NgayThamQuan TEXT,
     GioDen TEXT,
-    SoLuongVeDDDV INTEGER DEFAULT 1 CONSTRAINT R12_ChiTiet_SoLuongVe CHECK (SoLuongVeDDDV IS NULL OR SoLuongVeDDDV > 0),
-    MaDVDK TEXT,
+    SoLuongVeDDDV INTEGER CONSTRAINT R12_ChiTiet_SoLuongVe CHECK (SoLuongVeDDDV IS NULL OR SoLuongVeDDDV > 0),
     SoLuongDVDK INTEGER CONSTRAINT R15_ChiTiet_SoLuongDVDK CHECK (SoLuongDVDK IS NULL OR SoLuongDVDK > 0),
     PRIMARY KEY (MaDDDV, MaLT),
-    CONSTRAINT R15_ChiTiet_DVDK_SoLuong CHECK (MaDVDK IS NULL OR (SoLuongDVDK IS NOT NULL AND SoLuongDVDK > 0)),
     CONSTRAINT FK_ChiTiet_LichTrinh FOREIGN KEY (MaLT) REFERENCES LichTrinh(MaLT) ON UPDATE CASCADE ON DELETE CASCADE,
-    CONSTRAINT FK_ChiTiet_DDDV FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu(MaDDDV) ON UPDATE CASCADE ON DELETE RESTRICT,
-    CONSTRAINT FK_ChiTiet_DVDiKem FOREIGN KEY (MaDVDK) REFERENCES DVDiKem(MaDVDK) ON UPDATE CASCADE ON DELETE RESTRICT
+    CONSTRAINT FK_ChiTiet_DDDV FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu(MaDDDV) ON UPDATE CASCADE ON DELETE RESTRICT
 );
 
 -- R13: (MaLT, ThuTu) unique while allowing multiple NULL ThuTu
@@ -240,7 +237,6 @@ END;
 
 -- Performance indexes matching query & join patterns
 CREATE INDEX IX_ChiTiet_MaLT ON ChiTietLichTrinh(MaLT);
-CREATE INDEX IX_ChiTiet_MaDVDK ON ChiTietLichTrinh(MaDVDK);
 CREATE INDEX IX_LichTrinh_MaKH ON LichTrinh(MaKH);
 CREATE INDEX IX_LichTrinh_MaNV ON LichTrinh(MaNV);
 CREATE INDEX IX_DiemDen_MaXP ON DiemDenDichVu(MaXP);
@@ -275,6 +271,19 @@ CREATE TABLE sys_ViTriLive (
     CapNhatLuc TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
 );
 CREATE INDEX IX_sys_ViTriLive_CapNhat ON sys_ViTriLive(CapNhatLuc);
+
+-- Bang chi tiet thue nhieu DVDiKem cho 1 DiemDenDichVu trong 1 LichTrinh (tach khoi 11 bang ERD chuan)
+CREATE TABLE sys_ChiTietDVDK (
+    MaLT TEXT NOT NULL,
+    MaDDDV TEXT NOT NULL,
+    MaDVDK TEXT NOT NULL,
+    SoLuongDVDK INTEGER NOT NULL CHECK (SoLuongDVDK > 0),
+    PRIMARY KEY (MaLT, MaDDDV, MaDVDK),
+    CONSTRAINT FK_sys_CTDVDK_ChiTiet FOREIGN KEY (MaDDDV, MaLT) REFERENCES ChiTietLichTrinh(MaDDDV, MaLT) ON UPDATE CASCADE ON DELETE CASCADE,
+    CONSTRAINT FK_sys_CTDVDK_DVDK FOREIGN KEY (MaDVDK) REFERENCES DVDiKem(MaDVDK) ON UPDATE CASCADE ON DELETE RESTRICT
+);
+CREATE INDEX IX_sys_ChiTietDVDK_Stop ON sys_ChiTietDVDK(MaLT, MaDDDV);
+CREATE INDEX IX_sys_ChiTietDVDK_MaDVDK ON sys_ChiTietDVDK(MaDVDK);
 """
 
 TABLE_ORDER = [
@@ -288,7 +297,24 @@ TABLE_ORDER = [
     ("LoaiKH", ["MaLoaiKH", "TenLoaiKH"]),
     ("KhachHang", ["MaKH", "MaLoaiKH", "HoKH", "TenKH", "NgaySinh", "DiaChi", "SDT", "GioiTinh", "Gmail"]),
     ("LichTrinh", ["MaLT", "MaNV", "MaKH", "NgayBD", "NgayKT", "QuangDuong", "ShapeLT"]),
-    ("ChiTietLichTrinh", ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "MaDVDK", "SoLuongDVDK"]),
+    ("ChiTietLichTrinh", ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "SoLuongDVDK"]),
+]
+
+SEED_SYS_DVDK = [
+    ("LT001", "DD01", "DV09", 1),
+    ("LT001", "DD01", "DV10", 1),
+    ("LT001", "DD07", "DV04", 1),
+    ("LT001", "DD12", "DV13", 1),
+    ("LT001", "DD18", "DV15", 1),
+    ("LT001", "DD13", "DV02", 2),
+    ("LT002", "DD12", "DV05", 4),
+    ("LT002", "DD19", "DV14", 2),
+    ("LT002", "DD25", "DV11", 2),
+    ("LT003", "DD02", "DV17", 2),
+    ("LT004", "DD13", "DV01", 1),
+    ("LT005", "DD07", "DV04", 1),
+    ("LT006", "DD21", "DV06", 1),
+    ("LT007", "DD13", "DV03", 1),
 ]
 
 TIME_COLS = {"GioMo", "GioDong", "GioDen"}
@@ -361,14 +387,14 @@ def validate_exported_db(conn):
             "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sys_%' ORDER BY name"
         ).fetchall()
     }
-    assert {"sys_TaiKhoan", "sys_ViTriLive"}.issubset(sys_tbls), f"Missing sys tables: {sys_tbls}"
+    assert {"sys_TaiKhoan", "sys_ViTriLive", "sys_ChiTietDVDK"}.issubset(sys_tbls), f"Missing sys tables: {sys_tbls}"
 
     total_cols = 0
     for tbl, expected_cols in TABLE_ORDER:
         actual_cols = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl});").fetchall()]
         assert actual_cols == expected_cols, f"{tbl} column mismatch: expected {expected_cols}, got {actual_cols}"
         total_cols += len(actual_cols)
-    assert total_cols == 54, f"Expected 54 columns total, got {total_cols}"
+    assert total_cols == 53, f"Expected 53 columns total, got {total_cols}"
 
     integ = conn.execute("PRAGMA integrity_check;").fetchone()[0]
     assert str(integ).lower() == "ok", f"PRAGMA integrity_check failed: {integ}"
@@ -377,7 +403,9 @@ def validate_exported_db(conn):
     assert not fk_errs, f"PRAGMA foreign_key_check failed: {fk_errs}"
 
     total_fks = sum(len(conn.execute(f"PRAGMA foreign_key_list({t});").fetchall()) for t in tbls)
-    assert total_fks == 11, f"Expected 11 foreign keys across 11 tables, got {total_fks}"
+    assert total_fks == 10, f"Expected 10 foreign keys across 11 ERD tables, got {total_fks}"
+    sys_dvdk_fks = len({r[0] for r in conn.execute("PRAGMA foreign_key_list(sys_ChiTietDVDK);").fetchall()})
+    assert sys_dvdk_fks == 2, f"Expected 2 FKs on sys_ChiTietDVDK, got {sys_dvdk_fks}"
 
     idxs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
     assert "UX_ChiTiet_MaLT_ThuTu" in idxs, "Missing R13 unique index UX_ChiTiet_MaLT_ThuTu"
@@ -410,10 +438,14 @@ def validate_exported_db(conn):
     assert not bad_r12_gio, f"ChiTietLichTrinh rows outside [GioMo, GioDong] (R12): {bad_r12_gio}"
 
     bad_r15 = conn.execute(
-        "SELECT MaLT, MaDDDV, MaDVDK, SoLuongDVDK FROM ChiTietLichTrinh "
-        "WHERE MaDVDK IS NOT NULL AND (SoLuongDVDK IS NULL OR SoLuongDVDK <= 0)"
+        "SELECT MaLT, MaDDDV, SoLuongDVDK FROM ChiTietLichTrinh "
+        "WHERE SoLuongDVDK IS NOT NULL AND SoLuongDVDK <= 0"
     ).fetchall()
     assert not bad_r15, f"ChiTietLichTrinh rows violating R15: {bad_r15}"
+    bad_sys_dvdk = conn.execute(
+        "SELECT MaLT, MaDDDV, MaDVDK, SoLuongDVDK FROM sys_ChiTietDVDK WHERE SoLuongDVDK IS NULL OR SoLuongDVDK <= 0"
+    ).fetchall()
+    assert not bad_sys_dvdk, f"sys_ChiTietDVDK rows violating SoLuongDVDK > 0: {bad_sys_dvdk}"
 
     # Full R1-R15 SQLite constraint tests inside a rolled-back savepoint
     conn.execute("SAVEPOINT test_r1_r15;")
@@ -442,9 +474,14 @@ def validate_exported_db(conn):
         conn.execute("INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,ThuTu,SoLuongVeDDDV) VALUES ('DD10','LT003',NULL,2)")
         print("  [SQLite PASS] R13 allows multiple NULL ThuTu in same MaLT")
         _expect_fail(conn, "INSERT INTO DiemDenDichVu (MaDDDV,MaLoaiDDDV,MaXP,TenDDDV,GioMo,GioDong,ShapeDDDV,GiaVe) VALUES ('DDT','DT','XP01','T','07:00','17:00','POINT(109.1950 12.2400)',-100)", "R14 GiaVe >= 0")
-        _expect_fail(conn, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD11','LT003','DV09',NULL)", "R15 MaDVDK <> NULL => SoLuongDVDK > 0")
-        _expect_fail(conn, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD11','LT003','DV09',0)", "R15 SoLuongDVDK > 0")
-        _expect_fail(conn, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD11','LT003','DV999',1)", "FK11 MaDVDK -> DVDiKem")
+        _expect_fail(conn, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,SoLuongDVDK) VALUES ('DD11','LT003',0)", "R15 SoLuongDVDK > 0")
+        _expect_fail(conn, "INSERT INTO sys_ChiTietDVDK (MaLT,MaDDDV,MaDVDK,SoLuongDVDK) VALUES ('LT003','DD01','DV09',0)", "sys_ChiTietDVDK SoLuongDVDK > 0")
+        _expect_fail(conn, "INSERT INTO sys_ChiTietDVDK (MaLT,MaDDDV,MaDVDK,SoLuongDVDK) VALUES ('LT003','DD01','DV999',1)", "sys_ChiTietDVDK FK MaDVDK -> DVDiKem")
+        _expect_fail(conn, "INSERT INTO sys_ChiTietDVDK (MaLT,MaDDDV,MaDVDK,SoLuongDVDK) VALUES ('LT003','DD27','DV09',1)", "sys_ChiTietDVDK FK -> ChiTietLichTrinh")
+        # Verify multi-DVDK on same (MaLT, MaDDDV) works
+        conn.execute("INSERT INTO sys_ChiTietDVDK (MaLT,MaDDDV,MaDVDK,SoLuongDVDK) VALUES ('LT003','DD01','DV09',1)")
+        conn.execute("INSERT INTO sys_ChiTietDVDK (MaLT,MaDDDV,MaDVDK,SoLuongDVDK) VALUES ('LT003','DD01','DV10',2)")
+        print("  [SQLite PASS] sys_ChiTietDVDK supports multiple DVDiKem per 1 DiemDenDichVu")
     finally:
         conn.execute("ROLLBACK TO test_r1_r15;")
         conn.execute("RELEASE test_r1_r15;")
@@ -481,25 +518,42 @@ def main():
             row_counts[tbl] = len(rows)
             print(f"  [SQLite] {tbl:<18} -> {len(rows)} rows")
 
-        rs_tk = acc_db.OpenRecordset("SELECT TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai FROM sys_TaiKhoan")
+        import hashlib
         tk_rows = []
-        while not rs_tk.EOF:
-            tk_rows.append([
-                fmt_val("TenDangNhap", rs_tk.Fields("TenDangNhap").Value, "sys_TaiKhoan"),
-                fmt_val("MatKhauHash", rs_tk.Fields("MatKhauHash").Value, "sys_TaiKhoan"),
-                fmt_val("LoaiTK", rs_tk.Fields("LoaiTK").Value, "sys_TaiKhoan"),
-                fmt_val("MaNV", rs_tk.Fields("MaNV").Value, "sys_TaiKhoan"),
-                fmt_val("MaKH", rs_tk.Fields("MaKH").Value, "sys_TaiKhoan"),
-                fmt_val("TrangThai", rs_tk.Fields("TrangThai").Value, "sys_TaiKhoan"),
-            ])
-            rs_tk.MoveNext()
-        rs_tk.Close()
+        for (ma_nv,) in conn.execute("SELECT MaNV FROM NhanVien ORDER BY MaNV").fetchall():
+            uname = str(ma_nv).strip().lower()
+            salt = "dkt_" + uname
+            dig = hashlib.sha256((salt + ":123456").encode("utf-8")).hexdigest()
+            tk_rows.append((uname, f"sha256:{salt}:{dig}", "NV", ma_nv, None, "Hoạt động"))
+        for (ma_kh,) in conn.execute("SELECT MaKH FROM KhachHang ORDER BY MaKH").fetchall():
+            uname = str(ma_kh).strip().lower()
+            salt = "dkt_" + uname
+            dig = hashlib.sha256((salt + ":123456").encode("utf-8")).hexdigest()
+            tk_rows.append((uname, f"sha256:{salt}:{dig}", "KH", None, ma_kh, "Hoạt động"))
         if tk_rows:
             conn.executemany(
                 "INSERT INTO sys_TaiKhoan (TenDangNhap, MatKhauHash, LoaiTK, MaNV, MaKH, TrangThai) VALUES (?, ?, ?, ?, ?, ?)",
                 tk_rows,
             )
             print(f"  [SQLite] {'sys_TaiKhoan':<18} -> {len(tk_rows)} rows")
+
+        conn.executemany(
+            "INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?, ?, ?, ?)",
+            SEED_SYS_DVDK,
+        )
+        conn.execute(
+            """UPDATE ChiTietLichTrinh
+               SET SoLuongDVDK = (
+                   SELECT SUM(s.SoLuongDVDK)
+                   FROM sys_ChiTietDVDK s
+                   WHERE s.MaLT = ChiTietLichTrinh.MaLT AND s.MaDDDV = ChiTietLichTrinh.MaDDDV
+               )
+               WHERE EXISTS (
+                   SELECT 1 FROM sys_ChiTietDVDK s
+                   WHERE s.MaLT = ChiTietLichTrinh.MaLT AND s.MaDDDV = ChiTietLichTrinh.MaDDDV
+               )"""
+        )
+        print(f"  [SQLite] {'sys_ChiTietDVDK':<18} -> {len(SEED_SYS_DVDK)} rows")
         conn.commit()
     finally:
         conn.close()
@@ -513,7 +567,7 @@ def main():
         tbls = validate_exported_db(ver)
     finally:
         ver.close()
-    print(f"HOAN TAT XUAT SQLITE: {DB_PATH} ({os.path.getsize(DB_PATH):,} bytes, {len(tbls)} bang, 54 cot, 11 FKs, R1-R15 100% PASS)")
+    print(f"HOAN TAT XUAT SQLITE: {DB_PATH} ({os.path.getsize(DB_PATH):,} bytes, {len(tbls)} bang ERD, 53 cot, 10 FKs + sys_ChiTietDVDK, R1-R15 100% PASS)")
 
 
 if __name__ == "__main__":

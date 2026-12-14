@@ -106,18 +106,16 @@ def build_rptLichTrinh(a, logo_path):
         c.ThuTu, c.NgayThamQuan, c.GioDen,
         IIf(IsNull(c.GioDen), Null, DateAdd('n', Nz(l.ThoiLuongThamQuan, 60), c.GioDen)) AS GioDi,
         d.TenDDDV, Nz(c.SoLuongVeDDDV,1) * Nz(d.GiaVe, 0) AS ThanhTienVe,
-        IIf(IsNull(c.MaDVDK), 0, Nz(c.SoLuongDVDK, 0) * Nz(ldv.ChiPhi, 0)) AS ThanhTienDVDK,
+        IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS ThanhTienDVDK,
         l.TenLoaiDDDV, l.ThoiLuongThamQuan, x.TenXP,
         IIf(c.GioDen Is Null, 'Chờ tối ưu', IIf(c.NgayThamQuan < Date(), 'Đã tham quan', 'Chưa đi')) AS TTDiem
-        FROM ((((((((LichTrinh AS lt INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)
+        FROM ((((((LichTrinh AS lt INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)
         INNER JOIN LoaiKH AS lkh ON k.MaLoaiKH = lkh.MaLoaiKH)
         LEFT JOIN NhanVien AS nv ON lt.MaNV = nv.MaNV)
         INNER JOIN ChiTietLichTrinh AS c ON lt.MaLT = c.MaLT)
         INNER JOIN DiemDenDichVu AS d ON c.MaDDDV = d.MaDDDV)
         INNER JOIN LoaiDDDV AS l ON d.MaLoaiDDDV = l.MaLoaiDDDV)
-        INNER JOIN XaPhuong AS x ON d.MaXP = x.MaXP)
-        LEFT JOIN DVDiKem AS dv ON c.MaDVDK = dv.MaDVDK)
-        LEFT JOIN LoaiDVDK AS ldv ON dv.MaLoaiDVDK = ldv.MaLoaiDVDK"""
+        INNER JOIN XaPhuong AS x ON d.MaXP = x.MaXP"""
 
     rb = ReportBuilder(a, "rptLichTrinh", "Phiếu Lịch trình tham quan cá nhân - Dokkaebi Travel", sql, w_cm=18.6)
     rb.sort_by("NgayThamQuan")
@@ -184,18 +182,16 @@ def build_rptChiPhiLichTrinh(a, logo_path):
         c.ThuTu, Nz(c.NgayThamQuan, lt.NgayBD) AS NgaySuDung, c.GioDen,
         d.TenDDDV, Nz(d.GiaVe, 0) AS GiaVe, Nz(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV,
         Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) AS ThanhTienVe,
-        IIf(IsNull(c.MaDVDK), '-', dv.TenDVDK & ' x' & Nz(c.SoLuongDVDK, 0)) AS DVDKMoTa,
-        IIf(IsNull(c.MaDVDK), 0, Nz(c.SoLuongDVDK, 0) * Nz(ldv.ChiPhi, 0)) AS ThanhTienDVDK,
-        Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) + IIf(IsNull(c.MaDVDK), 0, Nz(c.SoLuongDVDK, 0) * Nz(ldv.ChiPhi, 0)) AS TongThanhTien,
+        IIf(IsNull(c.SoLuongDVDK), '-', 'DVĐK x' & Nz(c.SoLuongDVDK, 0)) AS DVDKMoTa,
+        IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS ThanhTienDVDK,
+        Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) + IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS TongThanhTien,
         IIf(c.GioDen Is Null, 'Chờ tối ưu', IIf(c.NgayThamQuan < Date(), 'Đã tham quan', 'Chưa đi')) AS TrangThai
-        FROM (((((((ChiTietLichTrinh AS c INNER JOIN LichTrinh AS lt ON c.MaLT = lt.MaLT)
+        FROM (((((ChiTietLichTrinh AS c INNER JOIN LichTrinh AS lt ON c.MaLT = lt.MaLT)
         INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)
         LEFT JOIN NhanVien AS nv ON lt.MaNV = nv.MaNV)
         INNER JOIN DiemDenDichVu AS d ON c.MaDDDV = d.MaDDDV)
         INNER JOIN LoaiDDDV AS l ON d.MaLoaiDDDV = l.MaLoaiDDDV)
-        INNER JOIN XaPhuong AS x ON d.MaXP = x.MaXP)
-        LEFT JOIN DVDiKem AS dv ON c.MaDVDK = dv.MaDVDK)
-        LEFT JOIN LoaiDVDK AS ldv ON dv.MaLoaiDVDK = ldv.MaLoaiDVDK"""
+        INNER JOIN XaPhuong AS x ON d.MaXP = x.MaXP"""
 
     rb = ReportBuilder(a, "rptChiPhiLichTrinh",
                        "Phiếu dự toán chi phí vé & dịch vụ đi kèm - Dokkaebi Travel",

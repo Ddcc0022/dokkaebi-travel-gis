@@ -157,39 +157,85 @@ export function computeCalculatedStatusAndNote(stop) {
   const soVe = Math.max(1, parseInt(stop.SoLuongVeDDDV, 10) || 1);
   const thanhTienVe = soVe * toNum(stop.GiaVe, 0);
   let ghiChu = `Vé: ${soVe} (${formatMoney(thanhTienVe)}đ)`;
-  if (stop.MaDVDK) {
+  if (Array.isArray(stop.dvDiKems) && stop.dvDiKems.length > 0) {
+    const dvText = stop.dvDiKems
+      .map((x) => `${x.TenDVDK || x.MaDVDK} x${parseInt(x.SoLuongDVDK, 10) || 0}`)
+      .join(", ");
+    ghiChu += ` | DV: ${dvText}`;
+  } else if (stop.MaDVDK) {
     const qtyDv = parseInt(stop.SoLuongDVDK, 10) || 0;
     ghiChu += ` | DV: ${stop.TenDVDK || stop.MaDVDK} x${qtyDv}`;
   }
   return { trangThai, ghiChu };
 }
 
-export function summarizeItineraryCosts(stops, destById, partnerById) {
+export function normalizeStopDvBookings(raw, partnerById, bookingRows = null) {
+  const merged = new Map();
+  const srcList = Array.isArray(bookingRows)
+    ? bookingRows
+    : Array.isArray(raw?.dvDiKems)
+      ? raw.dvDiKems
+      : raw?.MaDVDK
+        ? [{ MaDVDK: raw.MaDVDK, SoLuongDVDK: raw.SoLuongDVDK ?? 1 }]
+        : [];
+  for (const item of srcList) {
+    const ma = String(item?.MaDVDK ?? "").trim();
+    if (!ma) continue;
+    const p = partnerById?.[ma];
+    const qty = Math.max(1, parseInt(item?.SoLuongDVDK, 10) || 1);
+    const chiphi = p ? toNum(p.ChiPhi, 0) : toNum(item?.ChiPhi ?? item?.DonGiaDVDK, 0);
+    merged.set(ma, {
+      MaDVDK: ma,
+      TenDVDK: p ? p.TenDVDK : (item?.TenDVDK || ma),
+      TenLoaiDVDK: p ? p.TenLoaiDVDK : (item?.TenLoaiDVDK || ""),
+      DonGiaDVDK: chiphi,
+      ChiPhi: chiphi,
+      SoLuongDVDK: qty,
+      ThanhTienDVDK: roundN(qty * chiphi, 0),
+    });
+  }
+  return Array.from(merged.values());
+}
+
+export function groupDvBookingsByStop(dvBookings = []) {
+  const byStop = new Map();
+  for (const b of dvBookings || []) {
+    const key = `${b.MaLT || ""}::${b.MaDDDV || ""}`;
+    if (!byStop.has(key)) byStop.set(key, []);
+    byStop.get(key).push(b);
+  }
+  return byStop;
+}
+
+export function summarizeItineraryCosts(stops, destById, partnerById, dvBookings = null) {
+  const byStop = dvBookings instanceof Map ? dvBookings : Array.isArray(dvBookings) ? groupDvBookingsByStop(dvBookings) : null;
   let tongVe = 0;
   let tongDv = 0;
   let tongTg = 0;
   for (const raw of stops) {
     const d = destById[raw.MaDDDV] || {};
-    const dv = raw.MaDVDK ? partnerById[raw.MaDVDK] || null : null;
     const soVe = Math.max(1, parseInt(raw.SoLuongVeDDDV, 10) || 1);
     const giaVe = toNum(d.GiaVe, 0);
     tongVe += roundN(soVe * giaVe, 0);
-    if (dv) {
-      const qtyDv = Math.max(1, parseInt(raw.SoLuongDVDK, 10) || 1);
-      tongDv += roundN(qtyDv * toNum(dv.ChiPhi, 0), 0);
-    }
+    const key = `${raw.MaLT || ""}::${raw.MaDDDV || ""}`;
+    const bookingRows = byStop ? (byStop.get(key) || []) : null;
+    const dvs = normalizeStopDvBookings(raw, partnerById, bookingRows);
+    for (const dv of dvs) tongDv += dv.ThanhTienDVDK;
     tongTg += toNum(d.ThoiLuongThamQuan, 60);
   }
   return { tongVe, tongDv, tongTg, count: stops.length };
 }
 
-export function enrichItineraryStops(stops, destById, partnerById) {
+export function enrichItineraryStops(stops, destById, partnerById, dvBookings = null) {
+  const byStop = dvBookings instanceof Map ? dvBookings : Array.isArray(dvBookings) ? groupDvBookingsByStop(dvBookings) : null;
   const sorted = [...stops].sort((a, b) => (toNum(a.ThuTu, 9999) - toNum(b.ThuTu, 9999)) || String(a.MaDDDV).localeCompare(String(b.MaDDDV)));
   let prevLat = 12.2451;
   let prevLng = 109.1943;
   return sorted.map((raw) => {
     const d = destById[raw.MaDDDV] || {};
-    const dv = raw.MaDVDK ? partnerById[raw.MaDVDK] || {} : null;
+    const key = `${raw.MaLT || ""}::${raw.MaDDDV || ""}`;
+    const bookingRows = byStop ? (byStop.get(key) || []) : null;
+    const dvDiKems = normalizeStopDvBookings(raw, partnerById, bookingRows);
     const lat = toNum(d.ViDo, 12.2451);
     const lng = toNum(d.KinhDo, 109.1943);
     const segKm = kcDuong(prevLat, prevLng, lat, lng);
@@ -202,9 +248,12 @@ export function enrichItineraryStops(stops, destById, partnerById) {
     const soVe = Math.max(1, parseInt(raw.SoLuongVeDDDV, 10) || 1);
     const giaVe = toNum(d.GiaVe, 0);
     const thanhTienVe = roundN(soVe * giaVe, 0);
-    const donGiaDv = dv ? toNum(dv.ChiPhi, 0) : 0;
-    const soLuongDv = raw.MaDVDK ? Math.max(1, parseInt(raw.SoLuongDVDK, 10) || 1) : null;
-    const thanhTienDv = dv && soLuongDv ? roundN(soLuongDv * donGiaDv, 0) : 0;
+    const thanhTienDv = dvDiKems.reduce((s, x) => s + x.ThanhTienDVDK, 0);
+    const totalDvQty = dvDiKems.reduce((s, x) => s + x.SoLuongDVDK, 0);
+    const firstDv = dvDiKems[0] || null;
+    const soLuongDv = totalDvQty > 0 ? totalDvQty : null;
+    const donGiaDv = totalDvQty > 0 ? roundN(thanhTienDv / totalDvQty, 0) : 0;
+    const joinedDvNames = dvDiKems.map((x) => `${x.TenDVDK} ×${x.SoLuongDVDK}`).join(", ");
     const tongThanhTien = thanhTienVe + thanhTienDv;
 
     const calc = computeCalculatedStatusAndNote({
@@ -212,8 +261,9 @@ export function enrichItineraryStops(stops, destById, partnerById) {
       NgayThamQuan: raw.NgayThamQuan,
       SoLuongVeDDDV: soVe,
       GiaVe: giaVe,
-      MaDVDK: raw.MaDVDK || null,
-      TenDVDK: dv ? dv.TenDVDK : "",
+      dvDiKems,
+      MaDVDK: firstDv ? firstDv.MaDVDK : null,
+      TenDVDK: joinedDvNames,
       SoLuongDVDK: soLuongDv,
     });
 
@@ -225,7 +275,8 @@ export function enrichItineraryStops(stops, destById, partnerById) {
       GioDen: gioDen,
       GioDi: gioDi,
       SoLuongVeDDDV: soVe,
-      MaDVDK: raw.MaDVDK || null,
+      dvDiKems,
+      MaDVDK: firstDv ? firstDv.MaDVDK : null,
       SoLuongDVDK: soLuongDv,
       TenDDDV: d.TenDDDV || raw.MaDDDV,
       MaLoaiDDDV: d.MaLoaiDDDV || "",
@@ -241,8 +292,8 @@ export function enrichItineraryStops(stops, destById, partnerById) {
       GiaVe: giaVe,
       KhoangCach: segKm,
       ThanhTienVe: thanhTienVe,
-      TenDVDK: dv ? dv.TenDVDK : "",
-      TenLoaiDVDK: dv ? dv.TenLoaiDVDK : "",
+      TenDVDK: joinedDvNames,
+      TenLoaiDVDK: firstDv ? firstDv.TenLoaiDVDK : "",
       DonGiaDVDK: donGiaDv,
       ThanhTienDVDK: thanhTienDv,
       TongThanhTien: tongThanhTien,

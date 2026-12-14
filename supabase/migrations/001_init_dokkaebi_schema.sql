@@ -110,23 +110,31 @@ CREATE TABLE IF NOT EXISTS "LichTrinh" (
 CREATE INDEX IF NOT EXISTS "IX_LichTrinh_MaKH" ON "LichTrinh"("MaKH");
 CREATE INDEX IF NOT EXISTS "IX_LichTrinh_MaNV" ON "LichTrinh"("MaNV");
 
--- 11. ChiTietLichTrinh (8 cot chuan, 3 khoa ngoai R9, R10, R11)
+-- 11. ChiTietLichTrinh (7 cot dung chuan ERD.ldm & ERD.pdm, PK (MaDDDV, MaLT))
 CREATE TABLE IF NOT EXISTS "ChiTietLichTrinh" (
     "MaDDDV"        VARCHAR(20) NOT NULL REFERENCES "DiemDenDichVu"("MaDDDV") ON UPDATE CASCADE ON DELETE RESTRICT,
     "MaLT"          VARCHAR(20) NOT NULL REFERENCES "LichTrinh"("MaLT") ON UPDATE CASCADE ON DELETE CASCADE,
     "ThuTu"         INTEGER CONSTRAINT "R11_ChiTiet_ThuTu" CHECK ("ThuTu" IS NULL OR "ThuTu" > 0),
     "NgayThamQuan"  DATE,
     "GioDen"        TIME,
-    "SoLuongVeDDDV" INTEGER NOT NULL DEFAULT 1 CONSTRAINT "R12_ChiTiet_SoLuongVe" CHECK ("SoLuongVeDDDV" > 0),
-    "MaDVDK"        VARCHAR(20) REFERENCES "DVDiKem"("MaDVDK") ON UPDATE CASCADE ON DELETE SET NULL,
-    "SoLuongDVDK"   INTEGER CONSTRAINT "R15_ChiTiet_SoLuongDVDK" CHECK (
-        ("MaDVDK" IS NULL AND ("SoLuongDVDK" IS NULL OR "SoLuongDVDK" > 0))
-        OR ("MaDVDK" IS NOT NULL AND COALESCE("SoLuongDVDK", 0) > 0)
-    ),
+    "SoLuongVeDDDV" INTEGER CONSTRAINT "R12_ChiTiet_SoLuongVe" CHECK ("SoLuongVeDDDV" IS NULL OR "SoLuongVeDDDV" > 0),
+    "SoLuongDVDK"   INTEGER CONSTRAINT "R15_ChiTiet_SoLuongDVDK" CHECK ("SoLuongDVDK" IS NULL OR "SoLuongDVDK" > 0),
     PRIMARY KEY ("MaDDDV", "MaLT")
 );
 CREATE INDEX IF NOT EXISTS "IX_ChiTiet_MaLT" ON "ChiTietLichTrinh"("MaLT");
 CREATE UNIQUE INDEX IF NOT EXISTS "UX_ChiTiet_MaLT_ThuTu" ON "ChiTietLichTrinh"("MaLT", "ThuTu") WHERE "ThuTu" IS NOT NULL;
+
+-- Bang van hanh cho phep thue nhieu DVDiKem cho 1 DiemDenDichVu trong 1 LichTrinh
+CREATE TABLE IF NOT EXISTS "sys_ChiTietDVDK" (
+    "MaLT"        VARCHAR(20) NOT NULL,
+    "MaDDDV"      VARCHAR(20) NOT NULL,
+    "MaDVDK"      VARCHAR(20) NOT NULL REFERENCES "DVDiKem"("MaDVDK") ON UPDATE CASCADE ON DELETE RESTRICT,
+    "SoLuongDVDK" INTEGER NOT NULL CHECK ("SoLuongDVDK" > 0),
+    PRIMARY KEY ("MaLT", "MaDDDV", "MaDVDK"),
+    CONSTRAINT "FK_sys_CTDVDK_ChiTiet" FOREIGN KEY ("MaDDDV", "MaLT") REFERENCES "ChiTietLichTrinh"("MaDDDV", "MaLT") ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS "IX_sys_ChiTietDVDK_Stop" ON "sys_ChiTietDVDK"("MaLT", "MaDDDV");
+CREATE INDEX IF NOT EXISTS "IX_sys_ChiTietDVDK_MaDVDK" ON "sys_ChiTietDVDK"("MaDVDK");
 
 -- ============================================================================
 -- HAM TINH TOAN KHONG GIAN & TRIGGERS R6, R9, R12, R13
@@ -266,23 +274,34 @@ SELECT ct."MaLT", ct."MaDDDV", d."TenDDDV", d."MaXP", x."TenXP", d."MaLoaiDDDV",
        ct."ThuTu", ct."NgayThamQuan", ct."GioDen",
        (ct."GioDen" + (COALESCE(l."ThoiLuongThamQuan", 60) || ' minutes')::INTERVAL)::TIME AS "GioDi",
        ct."SoLuongVeDDDV",
-       (ct."SoLuongVeDDDV" * d."GiaVe") AS "ThanhTienVe",
-       ct."MaDVDK", dv."TenDVDK", ld."ChiPhi" AS "DonGiaDVDK", ct."SoLuongDVDK",
-       CASE WHEN ct."MaDVDK" IS NULL THEN 0 ELSE COALESCE(ct."SoLuongDVDK", 0) * COALESCE(ld."ChiPhi", 0) END AS "ThanhTienDVDK",
-       (ct."SoLuongVeDDDV" * d."GiaVe" + CASE WHEN ct."MaDVDK" IS NULL THEN 0 ELSE COALESCE(ct."SoLuongDVDK", 0) * COALESCE(ld."ChiPhi", 0) END) AS "TongThanhTien",
+       (COALESCE(ct."SoLuongVeDDDV", 0) * d."GiaVe") AS "ThanhTienVe",
+       dv_agg."MaDVDK",
+       dv_agg."TenDVDK",
+       CASE WHEN COALESCE(dv_agg."TongSoLuongDVDK", 0) > 0 THEN round((dv_agg."TongTienDVDK"::numeric / dv_agg."TongSoLuongDVDK"), 0)::INTEGER ELSE NULL END AS "DonGiaDVDK",
+       COALESCE(dv_agg."TongSoLuongDVDK", ct."SoLuongDVDK") AS "SoLuongDVDK",
+       COALESCE(dv_agg."TongTienDVDK", 0) AS "ThanhTienDVDK",
+       (COALESCE(ct."SoLuongVeDDDV", 0) * d."GiaVe" + COALESCE(dv_agg."TongTienDVDK", 0)) AS "TongThanhTien",
        CASE
          WHEN ct."GioDen" IS NULL THEN 'Chờ tối ưu'
          WHEN ct."NgayThamQuan" < CURRENT_DATE THEN 'Đã tham quan'
          ELSE 'Chưa đi'
        END AS "TrangThai",
-       ('Vé: ' || ct."SoLuongVeDDDV" || ' (' || trim(to_char(ct."SoLuongVeDDDV" * d."GiaVe", '999,999,990')) || 'đ)' ||
-         CASE WHEN ct."MaDVDK" IS NOT NULL THEN ' | DV: ' || dv."TenDVDK" || ' x' || COALESCE(ct."SoLuongDVDK", 0) ELSE '' END) AS "GhiChu"
+       (CASE WHEN ct."SoLuongVeDDDV" IS NOT NULL THEN 'Vé: ' || ct."SoLuongVeDDDV" || ' (' || trim(to_char(ct."SoLuongVeDDDV" * d."GiaVe", '999,999,990')) || 'đ)' ELSE '' END ||
+         CASE WHEN dv_agg."TenDVDK" IS NOT NULL THEN CASE WHEN ct."SoLuongVeDDDV" IS NOT NULL THEN ' | DV: ' ELSE 'DV bổ sung: ' END || dv_agg."TenDVDK" ELSE '' END) AS "GhiChu"
 FROM "ChiTietLichTrinh" ct
 JOIN "DiemDenDichVu" d ON d."MaDDDV" = ct."MaDDDV"
 JOIN "LoaiDDDV" l ON l."MaLoaiDDDV" = d."MaLoaiDDDV"
 JOIN "XaPhuong" x ON x."MaXP" = d."MaXP"
-LEFT JOIN "DVDiKem" dv ON dv."MaDVDK" = ct."MaDVDK"
-LEFT JOIN "LoaiDVDK" ld ON ld."MaLoaiDVDK" = dv."MaLoaiDVDK";
+LEFT JOIN LATERAL (
+  SELECT min(s."MaDVDK") AS "MaDVDK",
+         string_agg(dv."TenDVDK" || ' x' || s."SoLuongDVDK", ', ' ORDER BY s."MaDVDK") AS "TenDVDK",
+         sum(s."SoLuongDVDK")::INTEGER AS "TongSoLuongDVDK",
+         sum(s."SoLuongDVDK" * COALESCE(ld."ChiPhi", 0))::BIGINT AS "TongTienDVDK"
+  FROM "sys_ChiTietDVDK" s
+  JOIN "DVDiKem" dv ON dv."MaDVDK" = s."MaDVDK"
+  JOIN "LoaiDVDK" ld ON ld."MaLoaiDVDK" = dv."MaLoaiDVDK"
+  WHERE s."MaLT" = ct."MaLT" AND s."MaDDDV" = ct."MaDDDV"
+) dv_agg ON TRUE;
 
 CREATE OR REPLACE VIEW public.qry_lich_trinh_tong_hop AS
 SELECT lt."MaLT", lt."MaNV", (nv."HoNV" || ' ' || nv."TenNV") AS "HoTenNV",
@@ -290,11 +309,11 @@ SELECT lt."MaLT", lt."MaNV", (nv."HoNV" || ' ' || nv."TenNV") AS "HoTenNV",
        lt."NgayBD", lt."NgayKT",
        ((lt."NgayKT" - lt."NgayBD") + 1)::INTEGER AS "SoNgay",
        lt."QuangDuong", lt."ShapeLT",
-       count(f."MaDDDV")::INTEGER AS "SoDiemDen",
+       count(DISTINCT f."MaDDDV")::INTEGER AS "SoDiemDen",
        COALESCE(sum(f."ThanhTienVe"), 0) AS "TongTienVe",
        COALESCE(sum(f."ThanhTienDVDK"), 0) AS "TongTienDVDK",
        COALESCE(sum(f."TongThanhTien"), 0) AS "TongChiPhi",
-       COALESCE(sum(f."ThoiLuongThamQuan"), 0)::INTEGER AS "TongThoiGianThamQuan"
+       COALESCE(sum(CASE WHEN f."SoLuongVeDDDV" IS NOT NULL THEN f."ThoiLuongThamQuan" ELSE 0 END), 0)::INTEGER AS "TongThoiGianThamQuan"
 FROM "LichTrinh" lt
 JOIN "NhanVien" nv ON nv."MaNV" = lt."MaNV"
 JOIN "KhachHang" kh ON kh."MaKH" = lt."MaKH"
@@ -312,4 +331,5 @@ FROM "ChiTietLichTrinh" ct
 JOIN "DiemDenDichVu" d ON d."MaDDDV" = ct."MaDDDV"
 JOIN "XaPhuong" x ON x."MaXP" = d."MaXP"
 JOIN "DVDiKem" dv ON dv."MaXP" = d."MaXP"
-JOIN "LoaiDVDK" ld ON ld."MaLoaiDVDK" = dv."MaLoaiDVDK";
+JOIN "LoaiDVDK" ld ON ld."MaLoaiDVDK" = dv."MaLoaiDVDK"
+WHERE ct."SoLuongVeDDDV" IS NOT NULL;

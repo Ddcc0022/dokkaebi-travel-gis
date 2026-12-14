@@ -389,8 +389,6 @@ window.computeDynamicStopStatus = computeDynamicStopStatus;
 function deriveStopV9(stop, ddLookupMap = null, dvLookupMap = null) {
   const s = stop || {};
   const dd = ddLookupMap ? (ddLookupMap.get(s.MaDDDV) || {}) : {};
-  const maDVDK = s.MaDVDK ? String(s.MaDVDK).trim() : "";
-  const dv = (maDVDK && dvLookupMap) ? (dvLookupMap.get(maDVDK) || {}) : {};
   const pt = extractPointLatLng(s, "ShapeDDDV") || extractPointLatLng(dd, "ShapeDDDV");
 
   const thoiLuong = Number(s.ThoiLuongThamQuan ?? dd.ThoiLuongThamQuan ?? 60);
@@ -400,16 +398,42 @@ function deriveStopV9(stop, ddLookupMap = null, dvLookupMap = null) {
   const soLuongVe = Math.max(1, parseInt(s.SoLuongVeDDDV ?? 1, 10) || 1);
   const thanhTienVe = soLuongVe * giaVe;
 
-  const tenDVDK = s.TenDVDK || dv.TenDVDK || "";
-  const donGiaDVDK = maDVDK ? Number(s.DonGiaDVDK ?? s.ChiPhi ?? dv.ChiPhi ?? 0) : 0;
-  const soLuongDVDK = maDVDK ? Math.max(1, parseInt(s.SoLuongDVDK ?? 1, 10) || 1) : null;
-  const thanhTienDVDK = maDVDK ? (soLuongDVDK * donGiaDVDK) : 0;
+  const dvMapMerged = new Map();
+  const rawDvArr = Array.isArray(s.dvDiKems)
+    ? s.dvDiKems
+    : (s.MaDVDK ? [{ MaDVDK: s.MaDVDK, TenDVDK: s.TenDVDK, TenLoaiDVDK: s.TenLoaiDVDK, DonGiaDVDK: s.DonGiaDVDK, ChiPhi: s.ChiPhi, SoLuongDVDK: s.SoLuongDVDK ?? 1 }] : []);
+  for (const rawDv of rawDvArr) {
+    const id = rawDv && rawDv.MaDVDK ? String(rawDv.MaDVDK).trim() : "";
+    if (!id) continue;
+    const lk = dvLookupMap ? (dvLookupMap.get(id) || {}) : {};
+    const qty = Math.max(1, parseInt(rawDv.SoLuongDVDK ?? 1, 10) || 1);
+    const phi = Number(lk.ChiPhi ?? rawDv.DonGiaDVDK ?? rawDv.ChiPhi ?? 0);
+    const ten = rawDv.TenDVDK || lk.TenDVDK || id;
+    const tenLoai = rawDv.TenLoaiDVDK || lk.TenLoaiDVDK || "";
+    dvMapMerged.set(id, {
+      MaDVDK: id,
+      TenDVDK: ten,
+      TenLoaiDVDK: tenLoai,
+      DonGiaDVDK: phi,
+      ChiPhi: phi,
+      SoLuongDVDK: qty,
+      ThanhTienDVDK: Math.round(qty * phi)
+    });
+  }
+  const dvDiKems = Array.from(dvMapMerged.values());
+  const firstDv = dvDiKems[0] || null;
+  const maDVDK = firstDv ? firstDv.MaDVDK : "";
+  const totalDvQty = dvDiKems.reduce((sum, x) => sum + x.SoLuongDVDK, 0);
+  const thanhTienDVDK = dvDiKems.reduce((sum, x) => sum + x.ThanhTienDVDK, 0);
+  const tenDVDK = dvDiKems.map(x => `${x.TenDVDK} ×${x.SoLuongDVDK}`).join(", ");
+  const donGiaDVDK = totalDvQty > 0 ? Math.round(thanhTienDVDK / totalDvQty) : 0;
+  const soLuongDVDK = totalDvQty > 0 ? totalDvQty : null;
   const tongThanhTien = thanhTienVe + thanhTienDVDK;
 
   const ngayThamQuan = s.NgayThamQuan ? String(s.NgayThamQuan).slice(0, 10) : "";
   const trangThai = computeDynamicStopStatus(gioDen, ngayThamQuan);
   const ghiChu = `Vé: ${soLuongVe} (${Number(thanhTienVe || 0).toLocaleString("vi-VN")}đ)` +
-    (maDVDK ? ` | DV: ${tenDVDK || maDVDK} x${soLuongDVDK}` : "");
+    (dvDiKems.length ? ` | DV: ${dvDiKems.map(x => `${x.TenDVDK} x${x.SoLuongDVDK}`).join(", ")}` : "");
 
   return {
     MaDDDV: s.MaDDDV,
@@ -417,6 +441,7 @@ function deriveStopV9(stop, ddLookupMap = null, dvLookupMap = null) {
     NgayThamQuan: ngayThamQuan,
     GioDen: gioDen,
     SoLuongVeDDDV: soLuongVe,
+    dvDiKems,
     MaDVDK: maDVDK || null,
     SoLuongDVDK: soLuongDVDK,
     // Derived / lookup display properties (never persisted to ChiTietLichTrinh)
@@ -426,7 +451,7 @@ function deriveStopV9(stop, ddLookupMap = null, dvLookupMap = null) {
     GiaVe: giaVe,
     ThanhTienVe: thanhTienVe,
     TenDVDK: tenDVDK,
-    TenLoaiDVDK: s.TenLoaiDVDK || dv.TenLoaiDVDK || "",
+    TenLoaiDVDK: firstDv ? firstDv.TenLoaiDVDK : "",
     DonGiaDVDK: donGiaDVDK,
     ThanhTienDVDK: thanhTienDVDK,
     TongThanhTien: tongThanhTien,

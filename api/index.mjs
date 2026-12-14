@@ -649,7 +649,7 @@ export default async function handler(req, res) {
       const alt = sVal(body, "maDDDVThayThe", "MaDDDVThayThe");
       const rawItems = Array.isArray(body.stops) ? body.stops : [];
       const nextRaw = action === "THAY" && alt
-        ? rawItems.map((x) => (sVal(x, "MaDDDV") === maDD ? { ...x, MaDDDV: alt, MaDVDK: null, SoLuongDVDK: null } : x))
+        ? rawItems.map((x) => (sVal(x, "MaDDDV") === maDD ? { ...x, MaDDDV: alt, dvDiKems: [], MaDVDK: null, SoLuongDVDK: null } : x))
         : rawItems.filter((x) => sVal(x, "MaDDDV") !== maDD);
       const opt = optimizeDraftItinerary(header, nextRaw, ddMap, dvMap);
       return sendJson(res, 200, {
@@ -851,15 +851,7 @@ export default async function handler(req, res) {
           return sendJson(res, 200, { ok: true, data: await svc.saveItinerary(db, sess, { ...detail, items: newItems }) });
         }
         if (sub === "services/book" || sub === "book-service") {
-          const maDD = sVal(body, "MaDDDV");
-          const maDVDK = sVal(body, "MaDVDK") || null;
-          const qty = maDVDK ? parseInt(pick(body, "SoLuongDVDK") ?? 1, 10) : null;
-          if (maDVDK) {
-            if (!(await db.selectOne("DVDiKem", { MaDVDK: maDVDK }))) throw new ApiError(`Dịch vụ đi kèm [${maDVDK}] không tồn tại!`, 400);
-            if (!(qty > 0)) throw new ApiError("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0!", 400);
-          }
-          await db.updateWhere("ChiTietLichTrinh", { MaLT: id, MaDDDV: maDD }, { MaDVDK: maDVDK, SoLuongDVDK: qty });
-          return sendJson(res, 200, { ok: true, data: await svc.getItineraryDetail(db, sess, id) });
+          return sendJson(res, 200, { ok: true, data: await svc.bookService(db, sess, id, body) });
         }
         if (sub === "incident") {
           const maDD = sVal(body, "MaDDDV");

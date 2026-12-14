@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Kiem thu tu dong toan dien CSDL 11 bang ERD (54 cot), 11 FK Lookups, 15 RBTV R1-R15, 23 Forms/Subforms & 3 Reports."""
+"""Kiem thu tu dong toan dien CSDL 11 bang ERD (53 cot), 10 FK Lookups, 15 RBTV R1-R15, 23 Forms/Subforms & 3 Reports."""
 import datetime
 import gc
 import json
@@ -27,7 +27,7 @@ EXPECTED_SCHEMA = {
     "LoaiKH": ["MaLoaiKH", "TenLoaiKH"],
     "KhachHang": ["MaKH", "MaLoaiKH", "HoKH", "TenKH", "NgaySinh", "DiaChi", "SDT", "GioiTinh", "Gmail"],
     "LichTrinh": ["MaLT", "MaNV", "MaKH", "NgayBD", "NgayKT", "QuangDuong", "ShapeLT"],
-    "ChiTietLichTrinh": ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "MaDVDK", "SoLuongDVDK"],
+    "ChiTietLichTrinh": ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "SoLuongDVDK"],
 }
 
 
@@ -67,14 +67,8 @@ def main():
     assert app.IsCompiled, "VBA project chua bien dich!"
     p("  IsCompiled = True")
 
-    p("=== 2. KIEM TRA 11 BANG ERD (54 COT), 11 QUAN HE FK LOOKUP & 14 QUERYDEFS ===")
-    tbls = [
-        db.TableDefs(i).Name
-        for i in range(db.TableDefs.Count)
-        if not db.TableDefs(i).Name.startswith("MSys") and not db.TableDefs(i).Name.startswith("sys_")
-    ]
-    sys_tbls = [db.TableDefs(i).Name for i in range(db.TableDefs.Count) if db.TableDefs(i).Name.startswith("sys_")]
-    assert "sys_TaiKhoan" in sys_tbls and "sys_ViTriLive" in sys_tbls, f"Thieu bang van hanh sys_*: {sys_tbls}"
+    p("=== 2. KIEM TRA 11 BANG ERD (53 COT), 10 QUAN HE FK LOOKUP & 14 QUERYDEFS ===")
+    tbls = [db.TableDefs(i).Name for i in range(db.TableDefs.Count) if not db.TableDefs(i).Name.startswith("MSys")]
     qrys = [db.QueryDefs(i).Name for i in range(db.QueryDefs.Count) if not db.QueryDefs(i).Name.startswith("~")]
     rels = [db.Relations(i).Name for i in range(db.Relations.Count) if not db.Relations(i).Name.startswith("MSys")]
     p("  So bang:", len(tbls), tbls)
@@ -88,27 +82,26 @@ def main():
         act_cols = [td.Fields(i).Name for i in range(td.Fields.Count)]
         assert act_cols == exp_cols, f"Cot bang {tb_n} sai: {act_cols} != {exp_cols}"
         total_cols += len(act_cols)
-    assert total_cols == 54, f"Tong so cot phai la 54, thay {total_cols}"
-    p(f"  [Schema 100% Match] Toan bo 11 bang & {total_cols} cot khop chinh xac SPEC v9!")
+    assert total_cols == 53, f"Tong so cot phai la 53, thay {total_cols}"
+    p(f"  [Schema 100% Match] Toan bo 11 bang & {total_cols} cot khop chinh xac ERD!")
 
     assert len(qrys) == 14, f"Phai co 14 QueryDefs, thay {len(qrys)}"
-    assert len(rels) == 11, f"Phai co DUNG 11 quan he R1-R11, thay {len(rels)}"
+    assert len(rels) == 10, f"Phai co DUNG 10 quan he R1-R10, thay {len(rels)}"
 
-    # Kiem tra Table Lookup ComboBox (DisplayControl=111, LimitToList=True, AllowZeroLength=False) cho toan bo 11 FK
+    # Kiem tra Table Lookup ComboBox (DisplayControl=111, LimitToList=True, AllowZeroLength=False) cho toan bo 10 FK
     fk_cols = [
         ("KhachHang", "MaLoaiKH"), ("NhanVien", "MaLoaiNV"),
         ("DiemDenDichVu", "MaXP"), ("DiemDenDichVu", "MaLoaiDDDV"),
         ("DVDiKem", "MaXP"), ("DVDiKem", "MaLoaiDVDK"),
         ("LichTrinh", "MaNV"), ("LichTrinh", "MaKH"),
         ("ChiTietLichTrinh", "MaLT"), ("ChiTietLichTrinh", "MaDDDV"),
-        ("ChiTietLichTrinh", "MaDVDK"),
     ]
     for tb_n, fn_n in fk_cols:
         fld = db.TableDefs(tb_n).Fields(fn_n)
         assert not fld.AllowZeroLength, f"{tb_n}.{fn_n} phai dat AllowZeroLength=False"
         assert int(fld.Properties("DisplayControl").Value) == 111, f"{tb_n}.{fn_n} phai la ComboBox (111)"
         assert bool(fld.Properties("LimitToList").Value) is True, f"{tb_n}.{fn_n} phai dat LimitToList=True"
-    p("  [FK Lookup OK] Toan bo 11 khoa ngoai da bat DisplayControl=ComboBox, LimitToList=True & AllowZeroLength=False")
+    p("  [FK Lookup OK] Toan bo 10 khoa ngoai da bat DisplayControl=ComboBox, LimitToList=True & AllowZeroLength=False")
 
     for qn in qrys:
         rs = db.OpenRecordset(qn)
@@ -174,26 +167,21 @@ def main():
     p("  [PASS Constraint] R13 (MaLT, ThuTu) duy nhat & cho phep nhieu ThuTu Null -> OK")
     # R14: DiemDenDichVu GiaVe >= 0
     expect_fail(db, "INSERT INTO DiemDenDichVu (MaDDDV,MaLoaiDDDV,MaXP,TenDDDV,GioMo,GioDong,ShapeDDDV,GiaVe) VALUES ('DDTEST','DT','XP01','Test',#07:00:00#,#17:00:00#,'POINT(109.1950 12.2400)',-1000)", "R14 GiaVe >= 0")
-    # R15: Khi dat MaDVDK <> Null thi SoLuongDVDK > 0 (+ FK R11_DVDiKem_ChiTiet)
-    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD10','LT003','DV09',Null)", "R15 MaDVDK <> Null => SoLuongDVDK Not Null")
-    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD10','LT003','DV09',0)", "R15 SoLuongDVDK > 0")
-    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,MaDVDK,SoLuongDVDK) VALUES ('DD10','LT003','DV999',1)", "R15/FK11 MaDVDK ton tai")
+    # R15: SoLuongDVDK > 0 (hoac Null)
+    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,SoLuongDVDK) VALUES ('DD10','LT003',0)", "R15 SoLuongDVDK > 0")
+    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,SoLuongDVDK) VALUES ('DD10','LT003',-2)", "R15 SoLuongDVDK am")
 
     p("=== 4. KIEM TRA DANG NHAP KHONG MAT KHAU, POPUP=NO, NAVPANE & 23 FORMS/SUBFORMS ===")
     assert bool(db.Properties("StartupShowDBWindow").Value) is True, "StartupShowDBWindow phai bat True!"
     total_forms = app.CurrentProject.AllForms.Count
-    assert total_forms == 24, f"Phai co DUNG 24 Forms/Subforms, thay {total_forms}"
+    assert total_forms == 23, f"Phai co DUNG 23 Forms/Subforms, thay {total_forms}"
     p("  [Form Count OK] Tong so Forms/Subforms:", total_forms)
 
-    # Test auth via sys_TaiKhoan + SHA-256 verification
-    assert bool(app.Eval('KiemTraMatKhau("123456", DLookup("MatKhauHash","sys_TaiKhoan","TenDangNhap=\'nv01\'"))')), "VBA SHA-256 verify nv01 failed!"
-    assert not bool(app.Eval('KiemTraMatKhau("wrongpass", DLookup("MatKhauHash","sys_TaiKhoan","TenDangNhap=\'nv01\'"))')), "VBA SHA-256 reject wrongpass failed!"
-    p("  [Auth SHA-256 VBA OK] sys_TaiKhoan & KiemTraMatKhau khop chuan SHA-256")
+    # Test passwordless login via NV01 (Admin)
     app.DoCmd.OpenForm("frmDangNhap")
     f_login = app.Forms("frmDangNhap")
     assert not f_login.PopUp, "frmDangNhap phai dat PopUp=No!"
-    f_login.Controls("txtMaHoacEmail").Value = "nv01"
-    f_login.Controls("txtMatKhau").Value = "123456"
+    f_login.Controls("txtMaHoacEmail").Value = "NV01"
     f_login.ThucHienDangNhap()
     assert app.CurrentProject.AllForms("frmMenuChinh").IsLoaded, "frmMenuChinh phai mo sau khi dang nhap NV01!"
     assert not app.Forms("frmMenuChinh").PopUp, "frmMenuChinh phai dat PopUp=No!"
@@ -203,8 +191,7 @@ def main():
     # Quick check NV02 -> Nhan vien
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv02"
-    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV02"
     app.Forms("frmDangNhap").ThucHienDangNhap()
     assert app.Eval("CurRole()") == "Nhân viên", f"NV02 phai la Nhan vien, thay {app.Eval('CurRole()')}"
     p("  [Login NV02 OK] Vai tro:", app.Eval("CurRole()"), "| Ho ten:", app.Eval("CurHoTen()"))
@@ -212,8 +199,7 @@ def main():
     # Back to NV01 Admin
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv01"
-    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV01"
     app.Forms("frmDangNhap").ThucHienDangNhap()
 
     all_forms = [
@@ -229,7 +215,7 @@ def main():
         p("  [Form OK]", fn, "PopUp=No -> Caption:", app.Forms(fn).Caption)
         app.DoCmd.Close(2, fn, 2)
 
-    for fn, arg in [("frmDangKy", ""), ("frmDoiMatKhau", ""), ("frmGiaHanTV", "KH001"), ("frmDeXuatDVDK", "LT001"), ("frmXuLySuCo", "LT006")]:
+    for fn, arg in [("frmDangKy", ""), ("frmGiaHanTV", "KH001"), ("frmDeXuatDVDK", "LT001"), ("frmXuLySuCo", "LT006")]:
         app.DoCmd.OpenForm(fn, 0, "", "", -1, 0, arg)
         assert app.CurrentProject.AllForms(fn).IsLoaded, "Khong mo duoc dialog " + fn
         assert not app.Forms(fn).PopUp, fn + " chua dat PopUp=No!"
@@ -338,11 +324,10 @@ def main():
         p("  [Map HTML 5-Layer OK]", os.path.basename(html_f), os.path.getsize(html_f), "bytes")
 
     p("=== 4C. KIEM TRA LUONG KHACH HANG (DANG NHAP GMAIL/SDT/MAKH, + THEM LT AN MA, BAN DO & DOI HANG) ===")
-    for kh_ident in ("jihoon.park@gmail.com", "01012345001", "KH001", "kh001"):
+    for kh_ident in ("jihoon.park@gmail.com", "01012345001", "KH001"):
         app.DoCmd.Close(2, "frmMenuChinh", 2)
         app.DoCmd.OpenForm("frmDangNhap")
         app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = kh_ident
-        app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
         app.Forms("frmDangNhap").ThucHienDangNhap()
         assert app.Eval("CurRole()") == "Khách hàng" and app.Eval("CurMaKH()") == "KH001", f"Dang nhap KH bang {kh_ident} that bai!"
     p("  [Login KH OK] Dang nhap thanh cong bang Gmail, SDT va MaKH -> KH001")
@@ -394,8 +379,7 @@ def main():
     # Dang nhap lai Admin NV01
     app.DoCmd.Close(2, "frmMenuChinh", 2)
     app.DoCmd.OpenForm("frmDangNhap")
-    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "nv01"
-    app.Forms("frmDangNhap").Controls("txtMatKhau").Value = "123456"
+    app.Forms("frmDangNhap").Controls("txtMaHoacEmail").Value = "NV01"
     app.Forms("frmDangNhap").ThucHienDangNhap()
 
     p("=== 5. KIEM TRA TOI UU LO TRINH (LT003) ===")

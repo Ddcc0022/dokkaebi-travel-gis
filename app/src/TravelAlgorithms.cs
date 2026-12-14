@@ -159,17 +159,104 @@ namespace DokkaebiApp
             return "Chưa đi";
         }
 
-        public static string ComputeStopGhiChu(int soLuongVe, double thanhTienVe, string maDVDK, string tenDVDK, int soLuongDVDK)
+        public static string ComputeStopGhiChu(int soLuongVe, double thanhTienVe, string maDVDK, string tenDVDK, int soLuongDVDK, List<Dictionary<string, object>> dvDiKems = null)
         {
             int slVe = soLuongVe > 0 ? soLuongVe : 1;
             string veStr = string.Format(CultureInfo.GetCultureInfo("vi-VN"), "{0:#,##0}", Math.Round(thanhTienVe, 0));
             string note = string.Format("Vé: {0} ({1}đ)", slVe, veStr);
-            if (!string.IsNullOrWhiteSpace(maDVDK))
+            if (dvDiKems != null && dvDiKems.Count > 0)
+            {
+                var parts = new List<string>();
+                foreach (var x in dvDiKems)
+                {
+                    string n = DictStr(x, "TenDVDK");
+                    if (string.IsNullOrEmpty(n)) n = DictStr(x, "MaDVDK");
+                    int q = IntVal(x.ContainsKey("SoLuongDVDK") ? x["SoLuongDVDK"] : 0, 0);
+                    if (!string.IsNullOrEmpty(n) && q > 0) parts.Add(n + " x" + q);
+                }
+                if (parts.Count > 0) note += " | DV: " + string.Join(", ", parts);
+            }
+            else if (!string.IsNullOrWhiteSpace(maDVDK))
             {
                 string dvName = !string.IsNullOrWhiteSpace(tenDVDK) ? tenDVDK.Trim() : maDVDK.Trim();
                 note += string.Format(" | DV: {0} x{1}", dvName, Math.Max(0, soLuongDVDK));
             }
             return note;
+        }
+
+        public static List<Dictionary<string, object>> NormalizeStopDvDiKems(
+            Dictionary<string, object> rawStop,
+            Dictionary<string, Dictionary<string, object>> dvMap,
+            List<Dictionary<string, object>> dbRowsForStop = null)
+        {
+            var merged = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+            Action<string, int, string, string, double> upsert = (ma, q, tenFallback, loaiFallback, phiFallback) =>
+            {
+                if (string.IsNullOrEmpty(ma)) return;
+                int qty = q > 0 ? q : 1;
+                string ten = tenFallback ?? ma;
+                string loai = loaiFallback ?? "";
+                double phi = phiFallback;
+                if (dvMap != null && dvMap.ContainsKey(ma))
+                {
+                    var dv = dvMap[ma];
+                    ma = Convert.ToString(dv["MaDVDK"] ?? ma);
+                    ten = Convert.ToString(dv["TenDVDK"] ?? ten);
+                    loai = dv.ContainsKey("TenLoaiDVDK") ? Convert.ToString(dv["TenLoaiDVDK"] ?? "") : loai;
+                    phi = Math.Round(Dbl(dv.ContainsKey("ChiPhi") ? dv["ChiPhi"] : 0, 0.0), 0);
+                }
+                merged[ma] = new Dictionary<string, object>
+                {
+                    { "MaDVDK", ma },
+                    { "TenDVDK", ten },
+                    { "TenLoaiDVDK", loai },
+                    { "DonGiaDVDK", phi },
+                    { "ChiPhi", phi },
+                    { "SoLuongDVDK", qty },
+                    { "ThanhTienDVDK", Math.Round(qty * phi, 0) }
+                };
+            };
+
+            if (dbRowsForStop != null)
+            {
+                foreach (var r in dbRowsForStop)
+                {
+                    string ma = DictStr(r, "MaDVDK");
+                    int qty = IntVal(r.ContainsKey("SoLuongDVDK") ? r["SoLuongDVDK"] : 1, 1);
+                    upsert(ma, qty, DictStr(r, "TenDVDK"), DictStr(r, "TenLoaiDVDK"), Dbl(r.ContainsKey("ChiPhi") ? r["ChiPhi"] : 0, 0.0));
+                }
+                return merged.Values.ToList();
+            }
+
+            object rawArr = rawStop != null && rawStop.ContainsKey("dvDiKems") ? rawStop["dvDiKems"] : null;
+            var ie = rawArr as System.Collections.IEnumerable;
+            if (ie != null && !(rawArr is string))
+            {
+                foreach (var itemObj in ie)
+                {
+                    var d = itemObj as IDictionary<string, object>;
+                    if (d == null) continue;
+                    var dict = d as Dictionary<string, object> ?? new Dictionary<string, object>(d);
+                    string ma = DictStr(dict, "MaDVDK");
+                    if (string.IsNullOrEmpty(ma)) continue;
+                    int qty = IntVal(dict.ContainsKey("SoLuongDVDK") ? dict["SoLuongDVDK"] : (dict.ContainsKey("SoLuongDV") ? dict["SoLuongDV"] : 1), 1);
+                    double phi = Dbl(dict.ContainsKey("ChiPhi") ? dict["ChiPhi"] : (dict.ContainsKey("DonGiaDVDK") ? dict["DonGiaDVDK"] : 0), 0.0);
+                    upsert(ma, qty, DictStr(dict, "TenDVDK"), DictStr(dict, "TenLoaiDVDK"), phi);
+                }
+                return merged.Values.ToList();
+            }
+
+            if (rawStop != null)
+            {
+                string ma = DictStr(rawStop, "MaDVDK");
+                if (!string.IsNullOrEmpty(ma))
+                {
+                    object rawSl = rawStop.ContainsKey("SoLuongDVDK") ? rawStop["SoLuongDVDK"] : (rawStop.ContainsKey("SoLuongDV") ? rawStop["SoLuongDV"] : 1);
+                    int qty = IntVal(rawSl, 1);
+                    upsert(ma, qty, DictStr(rawStop, "TenDVDK"), DictStr(rawStop, "TenLoaiDVDK"), Dbl(rawStop.ContainsKey("ChiPhi") ? rawStop["ChiPhi"] : 0, 0.0));
+                }
+            }
+            return merged.Values.ToList();
         }
 
         private static bool MoPhong(List<StopNode> p, int[] seq, double sLat, double sLng, int sT,
@@ -544,11 +631,11 @@ namespace DokkaebiApp
         public static double TongTienDVDK(SqliteDb db, string maLT)
         {
             double dv = Dbl(db.Scalar(
-                "SELECT COALESCE(SUM(CASE WHEN c.MaDVDK IS NULL THEN 0 ELSE COALESCE(c.SoLuongDVDK, 0) * COALESCE(l.ChiPhi, 0) END), 0) " +
-                "FROM ChiTietLichTrinh c " +
-                "INNER JOIN DVDiKem d ON c.MaDVDK = d.MaDVDK " +
+                "SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK, 0) * COALESCE(l.ChiPhi, 0)), 0) " +
+                "FROM sys_ChiTietDVDK s " +
+                "INNER JOIN DVDiKem d ON s.MaDVDK = d.MaDVDK " +
                 "INNER JOIN LoaiDVDK l ON d.MaLoaiDVDK = l.MaLoaiDVDK " +
-                "WHERE c.MaLT=?", maLT), 0.0);
+                "WHERE s.MaLT=?", maLT), 0.0);
             return Math.Round(dv, 0);
         }
 
@@ -580,12 +667,16 @@ namespace DokkaebiApp
 
             var stops = db.Query(
                 "SELECT c.MaDDDV, c.MaLT, c.ThuTu, c.NgayThamQuan, c.GioDen, " +
-                "COALESCE(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV, c.MaDVDK, c.SoLuongDVDK, " +
+                "COALESCE(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV, c.SoLuongDVDK, " +
                 "d.TenDDDV, d.GioMo, d.GioDong, COALESCE(l.ThoiLuongThamQuan, 60) AS ThoiLuongThamQuan " +
                 "FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " +
                 "LEFT JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " +
                 "WHERE c.MaLT=? " +
                 "ORDER BY c.NgayThamQuan, COALESCE(c.ThuTu, 999), c.GioDen", maLT);
+
+            var badSysDv = db.Query("SELECT MaDDDV, MaDVDK, SoLuongDVDK FROM sys_ChiTietDVDK WHERE MaLT=? AND (SoLuongDVDK IS NULL OR SoLuongDVDK <= 0)", maLT);
+            foreach (var b in badSysDv)
+                warns.Add("R15: Điểm [" + b["MaDDDV"] + "] dịch vụ (" + b["MaDVDK"] + "): SoLuongDVDK phải > 0.");
 
             string prevNgay = null;
             int prevDi = -1;
@@ -597,10 +688,8 @@ namespace DokkaebiApp
                 int slVe = IntVal(r["SoLuongVeDDDV"], 1);
                 if (slVe <= 0)
                     warns.Add("R12: " + ten + ": số lượng vé điểm đến (SoLuongVeDDDV) phải > 0.");
-                string maDv = Convert.ToString(r["MaDVDK"] ?? "").Trim();
-                int slDv = IntVal(r["SoLuongDVDK"], 0);
-                if (!string.IsNullOrEmpty(maDv) && slDv <= 0)
-                    warns.Add("R15: " + ten + ": khi đặt dịch vụ đi kèm (" + maDv + "), SoLuongDVDK phải > 0.");
+                if (r["SoLuongDVDK"] != null && IntVal(r["SoLuongDVDK"], 0) <= 0)
+                    warns.Add("R15: " + ten + ": SoLuongDVDK phải > 0.");
 
                 if (string.IsNullOrEmpty(ngayStr) || string.IsNullOrEmpty(denStr))
                 {
@@ -749,7 +838,7 @@ namespace DokkaebiApp
             }
 
             var dvRows = db.Query(
-                "SELECT dv.MaDVDK, dv.TenDVDK, COALESCE(l.ChiPhi, 0) AS ChiPhi " +
+                "SELECT dv.MaDVDK, dv.TenDVDK, l.TenLoaiDVDK, COALESCE(l.ChiPhi, 0) AS ChiPhi " +
                 "FROM DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK");
             var dvMap = new Dictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in dvRows)
@@ -772,26 +861,23 @@ namespace DokkaebiApp
                 if (slVe <= 0) slVe = 1;
                 double thanhTienVe = Math.Round(slVe * giaVe, 0);
 
-                string maDv = DictStr(s, "MaDVDK");
-                string tenDv = "";
-                double donGiaDv = 0.0;
-                int slDv = 0;
+                var dvDiKems = NormalizeStopDvDiKems(s, dvMap, null);
                 double thanhTienDv = 0.0;
-                if (!string.IsNullOrEmpty(maDv) && dvMap.ContainsKey(maDv))
+                int totalDvQty = 0;
+                var dvNames = new List<string>();
+                foreach (var dvItem in dvDiKems)
                 {
-                    var dv = dvMap[maDv];
-                    maDv = Convert.ToString(dv["MaDVDK"]);
-                    tenDv = Convert.ToString(dv["TenDVDK"] ?? "");
-                    donGiaDv = Math.Round(Dbl(dv["ChiPhi"], 0.0), 0);
-                    object rawSlDv = s.ContainsKey("SoLuongDVDK") ? s["SoLuongDVDK"] : (s.ContainsKey("SoLuongDV") ? s["SoLuongDV"] : null);
-                    slDv = IntVal(rawSlDv, 1);
-                    if (slDv <= 0) slDv = 1;
-                    thanhTienDv = Math.Round(slDv * donGiaDv, 0);
+                    int qDv = IntVal(dvItem["SoLuongDVDK"], 1);
+                    totalDvQty += qDv;
+                    thanhTienDv += Dbl(dvItem["ThanhTienDVDK"], 0.0);
+                    dvNames.Add(Convert.ToString(dvItem["TenDVDK"] ?? dvItem["MaDVDK"]) + " ×" + qDv);
                 }
-                else
-                {
-                    maDv = "";
-                }
+                thanhTienDv = Math.Round(thanhTienDv, 0);
+                var firstDv = dvDiKems.Count > 0 ? dvDiKems[0] : null;
+                string maDv = firstDv != null ? Convert.ToString(firstDv["MaDVDK"] ?? "") : "";
+                string tenDv = string.Join(", ", dvNames);
+                int slDv = totalDvQty;
+                double donGiaDv = totalDvQty > 0 ? Math.Round(thanhTienDv / totalDvQty, 0) : 0.0;
 
                 s["MaDDDV"] = Convert.ToString(dd["MaDDDV"]);
                 s["TenDDDV"] = dd["TenDDDV"];
@@ -810,9 +896,11 @@ namespace DokkaebiApp
 
                 s["SoLuongVeDDDV"] = slVe;
                 s["ThanhTienVe"] = thanhTienVe;
+                s["dvDiKems"] = dvDiKems;
                 s["MaDVDK"] = string.IsNullOrEmpty(maDv) ? null : (object)maDv;
                 s["TenDVDK"] = tenDv;
-                s["SoLuongDVDK"] = string.IsNullOrEmpty(maDv) ? null : (object)slDv;
+                s["TenLoaiDVDK"] = firstDv != null ? Convert.ToString(firstDv["TenLoaiDVDK"] ?? "") : "";
+                s["SoLuongDVDK"] = totalDvQty > 0 ? (object)totalDvQty : null;
                 s["DonGiaDVDK"] = donGiaDv;
                 s["ChiPhi"] = donGiaDv;
                 s["ThanhTienDVDK"] = thanhTienDv;
@@ -830,7 +918,7 @@ namespace DokkaebiApp
                     s["GioDi"] = "";
                 }
                 s["TrangThai"] = ComputeStopStatus(ng, gd);
-                s["GhiChu"] = ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, slDv);
+                s["GhiChu"] = ComputeStopGhiChu(slVe, thanhTienVe, maDv, tenDv, slDv, dvDiKems);
 
                 result.Add(s);
             }
@@ -869,6 +957,19 @@ namespace DokkaebiApp
             if (stops == null) return 0.0;
             foreach (var s in stops)
             {
+                var dvIe = (s.ContainsKey("dvDiKems") ? s["dvDiKems"] : null) as System.Collections.IEnumerable;
+                if (dvIe != null && !(s["dvDiKems"] is string))
+                {
+                    foreach (var obj in dvIe)
+                    {
+                        var d = obj as IDictionary<string, object>;
+                        if (d == null) continue;
+                        int q = IntVal(d.ContainsKey("SoLuongDVDK") ? d["SoLuongDVDK"] : 0, 0);
+                        double p = Dbl(d.ContainsKey("ChiPhi") ? d["ChiPhi"] : (d.ContainsKey("DonGiaDVDK") ? d["DonGiaDVDK"] : 0), 0.0);
+                        if (q > 0) dv += q * p;
+                    }
+                    continue;
+                }
                 string maDv = DictStr(s, "MaDVDK");
                 if (!string.IsNullOrEmpty(maDv))
                 {
@@ -995,10 +1096,24 @@ namespace DokkaebiApp
                 int slVe = IntVal(r.ContainsKey("SoLuongVeDDDV") ? r["SoLuongVeDDDV"] : 1, 1);
                 if (slVe <= 0)
                     warns.Add("R12: " + ten + ": số lượng vé (SoLuongVeDDDV) phải > 0.");
-                string maDv = DictStr(r, "MaDVDK");
-                int slDv = IntVal(r.ContainsKey("SoLuongDVDK") ? r["SoLuongDVDK"] : 0, 0);
-                if (!string.IsNullOrEmpty(maDv) && slDv <= 0)
-                    warns.Add("R15: " + ten + ": số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0.");
+                var dvIe = (r.ContainsKey("dvDiKems") ? r["dvDiKems"] : null) as System.Collections.IEnumerable;
+                if (dvIe != null && !(r["dvDiKems"] is string))
+                {
+                    foreach (var obj in dvIe)
+                    {
+                        var d = obj as IDictionary<string, object>;
+                        if (d == null) continue;
+                        if (IntVal(d.ContainsKey("SoLuongDVDK") ? d["SoLuongDVDK"] : 0, 0) <= 0)
+                            warns.Add("R15: " + ten + ": số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0.");
+                    }
+                }
+                else
+                {
+                    string maDv = DictStr(r, "MaDVDK");
+                    int slDv = IntVal(r.ContainsKey("SoLuongDVDK") ? r["SoLuongDVDK"] : 0, 0);
+                    if (!string.IsNullOrEmpty(maDv) && slDv <= 0)
+                        warns.Add("R15: " + ten + ": số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0.");
+                }
 
                 if (string.IsNullOrEmpty(ngayStr) || string.IsNullOrEmpty(denStr))
                 {

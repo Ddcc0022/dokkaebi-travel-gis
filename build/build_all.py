@@ -76,7 +76,7 @@ def main():
     app.NewCurrentDatabase(ACCDB_PATH)
     hide_access_window(app)
 
-    print("3. Tao DUNG 11 bang ERD (54 cot), 11 quan he R1-R11 & 15 RBTV R1-R15...", flush=True)
+    print("3. Tao DUNG 11 bang ERD (53 cot), 10 quan he R1-R10 & 15 RBTV R1-R15...", flush=True)
     schema.create_schema(app)
 
     print("4. Nap 4 module VBA nghiep vu (modCommon, modCRUD, modRoad, modToiUu)...", flush=True)
@@ -91,11 +91,10 @@ def main():
     schema.load_data(app)
     schema.post_data(app)
 
-    print("6. Xay dung Phan he 1.1 & Dang nhap / Menu chinh (7 forms)...", flush=True)
+    print("6. Xay dung Phan he 1.1 & Dang nhap / Menu chinh (6 forms)...", flush=True)
     for fn_name, builder in [
         ("frmDangNhap", lambda: f_auth.build_frmDangNhap(app, banner_path)),
         ("frmDangKy", lambda: f_auth.build_frmDangKy(app)),
-        ("frmDoiMatKhau", lambda: f_auth.build_frmDoiMatKhau(app)),
         ("frmMenuChinh", lambda: f_auth.build_frmMenuChinh(app, logo_path)),
         ("frmTaiKhoan", lambda: f_auth.build_frmTaiKhoan(app)),
         ("frmSaoLuu", lambda: f_auth.build_frmSaoLuu(app)),

@@ -736,7 +736,7 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
               <td><b>${esc(r.TenDDDV || r.MaDDDV)}</b><div style="font-size:11px;color:#64748B">${esc(r.TenXP || "")}</div></td>
               <td class="tabular">${esc(r.SoLuongVeDDDV)}</td>
               <td class="tabular">${fmtMoney(r.ThanhTienVe)}</td>
-              <td>${r.MaDVDK ? `${esc(r.TenDVDK || r.MaDVDK)} ×${esc(r.SoLuongDVDK)}` : "—"}</td>
+              <td>${(r.dvDiKems && r.dvDiKems.length) ? r.dvDiKems.map(x => `${esc(x.TenDVDK || x.MaDVDK)} ×${esc(x.SoLuongDVDK)}`).join("<br>") : "—"}</td>
               <td class="tabular">${fmtMoney(r.ThanhTienDVDK)}</td>
               <td class="tabular"><b>${fmtMoney(r.TongThanhTien)}</b></td>
               <td>${esc(r.TrangThai)}</td>
@@ -772,7 +772,7 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
               <td><b>${esc(s.TenDDDV || s.MaDDDV || "")}</b><div style="font-size:11px;color:#64748B">${esc(s.TenXP || "")} • ${esc(s.TrangThai)}</div></td>
               <td class="tabular">${esc(s.SoLuongVeDDDV)} × ${esc(fmtGiaVe(s.GiaVe))}</td>
               <td class="tabular"><b>${fmtMoney(s.ThanhTienVe)}</b></td>
-              <td>${s.MaDVDK ? `${esc(s.TenDVDK || s.MaDVDK)} (${esc(s.SoLuongDVDK)} × ${fmtMoney(s.DonGiaDVDK)})` : "—"}</td>
+              <td>${(s.dvDiKems && s.dvDiKems.length) ? s.dvDiKems.map(x => `${esc(x.TenDVDK || x.MaDVDK)} (${esc(x.SoLuongDVDK)} × ${fmtMoney(x.DonGiaDVDK ?? x.ChiPhi ?? 0)})`).join("<br>") : "—"}</td>
               <td class="tabular"><b>${fmtMoney(s.ThanhTienDVDK)}</b></td>
               <td class="tabular"><b style="color:#0D9488">${fmtMoney(s.TongThanhTien)}</b></td>
             </tr>`).join("") : `<tr><td colspan="8" style="text-align:center;padding:14px">Lịch trình chưa có điểm tham quan nào.</td></tr>`}

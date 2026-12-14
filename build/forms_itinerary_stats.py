@@ -8,10 +8,10 @@ from ui_helpers import FormBuilder, tw
 
 
 # ==============================================================================
-# SUBFORM CHO FORM LICH TRINH (CHI TIET LICH TRINH - 8 COT ERD + COT SUY DIEN)
+# SUBFORM CHO FORM LICH TRINH (CHI TIET LICH TRINH - 7 COT ERD + COT SUY DIEN)
 # ==============================================================================
 def build_subChiTietLichTrinh(a):
-    fb = FormBuilder(a, "subChiTietLichTrinh", "Chi tiết lộ trình điểm đến", 24.0, 1.2,
+    fb = FormBuilder(a, "subChiTietLichTrinh", "Chi tiết lộ trình điểm đến", 21.5, 1.2,
                      record_source="SELECT * FROM ChiTietLichTrinh ORDER BY NgayThamQuan, GioDen, ThuTu",
                      default_view=2)
     fb.textbox("ThuTu", 0.2, 0.2, 1.1, source="ThuTu", label="Thứ tự", lw=0, col_width=1.0, align=2)
@@ -28,20 +28,16 @@ def build_subChiTietLichTrinh(a):
     fb.textbox("ThanhTienVe", 12.9, 0.2, 2.0,
                source='=IIf(IsNull([MaDDDV]),0,Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0))',
                label="Tiền vé (đ)", lw=0, fmt="#,##0", locked=True, col_width=1.8)
-    fb.combo("MaDVDK", 15.0, 0.2, 3.8, source="MaDVDK",
-             row_source="SELECT dv.MaDVDK, dv.TenDVDK, l.TenLoaiDVDK, Format(l.ChiPhi,'#,##0') & 'đ' FROM DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK ORDER BY dv.TenDVDK",
-             col_count=4, widths_cm=[0, 4.2, 2.4, 1.6], bound_col=1, limit_to_list=True,
-             label="DV đi kèm", lw=0, col_width=3.6)
-    fb.textbox("SoLuongDVDK", 18.9, 0.2, 1.2, source="SoLuongDVDK", label="SL DV", lw=0, col_width=1.1, align=2)
-    fb.textbox("ThanhTienDVDK", 20.2, 0.2, 2.0,
-               source='=IIf(IsNull([MaDVDK]),0,Nz([SoLuongDVDK],0)*Nz(GiaDVDK([MaDVDK]),0))',
+    fb.textbox("SoLuongDVDK", 15.0, 0.2, 1.4, source="SoLuongDVDK", label="SL DVĐK", lw=0, col_width=1.3, align=2)
+    fb.textbox("ThanhTienDVDK", 16.5, 0.2, 2.1,
+               source='=IIf(IsNull([SoLuongDVDK]) Or IsNull([MaDDDV]),0,Nz([SoLuongDVDK],0)*GiaDVDKTheoXP(DLookup("MaXP","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'")))',
                label="Tiền DVĐK (đ)", lw=0, fmt="#,##0", locked=True, col_width=1.9)
-    fb.textbox("TrangThai", 22.3, 0.2, 2.3,
+    fb.textbox("TrangThai", 18.7, 0.2, 2.3,
                source='=IIf(IsNull([GioDen]),"Chờ tối ưu",IIf([NgayThamQuan]<Date(),"Đã tham quan","Chưa đi"))',
                label="Trạng thái", lw=0, locked=True, col_width=2.1)
-    fb.textbox("GhiChu", 24.7, 0.2, 4.0,
-               source='="Vé: " & Nz([SoLuongVeDDDV],1) & " (" & Format(Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0),"#,##0") & "đ)" & IIf(IsNull([MaDVDK]),""," | DV: " & Nz(DLookup("TenDVDK","DVDiKem","MaDVDK=\'" & [MaDVDK] & "\'"),"") & " x" & Nz([SoLuongDVDK],0))',
-               label="Ghi chú", lw=0, locked=True, col_width=4.2)
+    fb.textbox("GhiChu", 21.1, 0.2, 4.0,
+               source='="Vé: " & Nz([SoLuongVeDDDV],1) & " (" & Format(Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0),"#,##0") & "đ)" & IIf(IsNull([SoLuongDVDK]),""," | DVĐK x" & Nz([SoLuongDVDK],0))',
+               label="Ghi chú (tính động)", lw=0, locked=True, col_width=4.2)
 
     code = r'''
 Private Sub MaDDDV_BeforeUpdate(Cancel As Integer)
@@ -49,14 +45,6 @@ Private Sub MaDDDV_BeforeUpdate(Cancel As Integer)
         MsgW "Vui lòng lưu thông tin Lịch trình trước khi thêm điểm đến!", vbExclamation
         Cancel = True
         Exit Sub
-    End If
-End Sub
-
-Private Sub MaDVDK_AfterUpdate()
-    If Trim$(Nz(Me!MaDVDK, "")) = "" Then
-        Me!SoLuongDVDK = Null
-    ElseIf IsNull(Me!SoLuongDVDK) Or Val(Nz(Me!SoLuongDVDK, 0)) <= 0 Then
-        Me!SoLuongDVDK = 1
     End If
 End Sub
 
@@ -99,11 +87,6 @@ Private Sub Form_BeforeUpdate(Cancel As Integer)
     End If
     If Not IsNull(Me!SoLuongVeDDDV) And Val(Nz(Me!SoLuongVeDDDV, 0)) <= 0 Then
         MsgW "R12: Số lượng vé điểm đến phải lớn hơn 0!", vbExclamation
-        Cancel = True
-        Exit Sub
-    End If
-    If Trim$(Nz(Me!MaDVDK, "")) <> "" And Val(Nz(Me!SoLuongDVDK, 0)) <= 0 Then
-        MsgW "R15: Khi đã chọn dịch vụ đi kèm thì số lượng DV đi kèm phải lớn hơn 0!", vbExclamation
         Cancel = True
         Exit Sub
     End If
@@ -293,7 +276,7 @@ Public Sub CapNhatTongChiPhi()
     Me!txtTongChiPhi = FmtTien(tongCP)
     Me!txtTongThoiGian = tongTG & " phút (" & Format(Round(tongTG / 60, 1), "0.#") & " giờ)"
     c1 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m))
-    c2 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m) & " AND MaDVDK Is Not Null")
+    c2 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m) & " AND SoLuongDVDK Is Not Null")
     Me!lblTomTatLT.Caption = "Lịch trình " & m & ": " & soNgay & " ngày  |  " & c1 & " điểm (" & c2 & " có DVĐK)  |  Vé: " & FmtTien(tienVe) & "  |  DVĐK: " & FmtTien(tienDV) & "  |  Tổng: " & FmtTien(tongCP) & "  |  " & Format(Nz(Me!QuangDuong, 0), "0.00") & " km"
     Me!cmdTab1.Caption = "Lộ trình điểm đến (" & c1 & ")"
     Me!cmdTab2.Caption = "GIS && Chi tiết (" & c1 & ")"
@@ -639,7 +622,7 @@ Public Sub NapDiemDen(Optional ByVal giuChon As String = "")
     m = Trim$(Nz(Me!cboMaLT, ""))
     If m = "" Then Exit Sub
     curDD = IIf(giuChon <> "", giuChon, Trim$(Nz(Me!cboDiemDen, "")))
-    Me!cboDiemDen.RowSource = "SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV & IIf(IsNull(c.MaDVDK),'',' [' & c.MaDVDK & ' x' & Nz(c.SoLuongDVDK,0) & ']'), x.TenXP, Nz(c.MaDVDK,''), Nz(c.SoLuongDVDK,1) " & _
+    Me!cboDiemDen.RowSource = "SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV & IIf(IsNull(c.SoLuongDVDK),'',' [DVĐK x' & Nz(c.SoLuongDVDK,0) & ']'), x.TenXP, Nz(c.SoLuongDVDK,1) " & _
         "FROM (ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP " & _
         "WHERE c.MaLT=" & SQ(m) & " ORDER BY c.NgayThamQuan, c.GioDen, c.ThuTu, d.TenDDDV"
     If Me!cboDiemDen.ListCount > 0 Then
@@ -651,7 +634,7 @@ Public Sub NapDiemDen(Optional ByVal giuChon As String = "")
             End If
         Next
         If found Then Me!cboDiemDen = curDD Else Me!cboDiemDen = Me!cboDiemDen.ItemData(0)
-        Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(4), 1)
+        Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(3), 1)
     Else
         Me!cboDiemDen = Null
         Me!txtSoLuongDVDK = 1
@@ -697,14 +680,7 @@ Public Sub NapGoiY()
     End If
     Me!lstGoiY.RowSource = sql
     If Me!lstGoiY.ListCount > 1 Then
-        Dim curDV As String
-        curDV = Trim$(Nz(Me!cboDiemDen.Column(3), ""))
-        If curDV <> "" Then
-            Me!lstGoiY = curDV
-            If IsNull(Me!lstGoiY) Or Trim$(Nz(Me!lstGoiY, "")) = "" Then Me!lstGoiY = Me!lstGoiY.ItemData(1)
-        Else
-            Me!lstGoiY = Me!lstGoiY.ItemData(1)
-        End If
+        Me!lstGoiY = Me!lstGoiY.ItemData(1)
         HienThiChiTietDV
     Else
         Me!txtChiTietDV = "Không có dịch vụ đi kèm cùng Xã/Phường cho bộ lọc này (hãy thử đổi Phạm vi -> Toàn bộ TP)."
@@ -756,7 +732,7 @@ Private Sub cboMaLT_AfterUpdate()
 End Sub
 
 Private Sub cboDiemDen_AfterUpdate()
-    If Not IsNull(Me!cboDiemDen) Then Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(4), 1)
+    If Not IsNull(Me!cboDiemDen) Then Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(3), 1)
     NapGoiY
 End Sub
 
@@ -795,13 +771,13 @@ Private Sub cmdLuuDVDK_Click()
         Exit Sub
     End If
     sl = CLng(Me!txtSoLuongDVDK)
-    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET MaDVDK=" & SQ(dv) & ", SoLuongDVDK=" & sl & _
+    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET SoLuongDVDK=" & sl & _
                       " WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(dd), dbFailOnError
     NapDiemDen dd
     NapGoiY
     LamMoiMenu
     If CurrentProject.AllForms("frmLichTrinh").IsLoaded Then Forms("frmLichTrinh").LamMoiChiTiet
-    MsgW "Đã gán dịch vụ [" & dv & "] (SL: " & sl & ") cho chặng [" & dd & "] của lịch trình [" & m & "].", vbInformation
+    MsgW "Đã cập nhật số lượng DVĐK (" & dv & " / SL: " & sl & ") cho chặng [" & dd & "] của lịch trình [" & m & "].", vbInformation
     Exit Sub
 EH:
     MsgW "Không thể lưu dịch vụ đi kèm: " & Err.Description, vbExclamation
@@ -813,7 +789,7 @@ Private Sub cmdXoaDVDK_Click()
     m = Trim$(Nz(Me!cboMaLT, ""))
     dd = Trim$(Nz(Me!cboDiemDen, ""))
     If m = "" Or dd = "" Then Exit Sub
-    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET MaDVDK=Null, SoLuongDVDK=Null WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(dd), dbFailOnError
+    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET SoLuongDVDK=Null WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(dd), dbFailOnError
     NapDiemDen dd
     NapGoiY
     LamMoiMenu
@@ -1060,22 +1036,21 @@ Private Sub cmdThucThi_Click()
             MsgW "Điểm thay thế [" & ddMoi & "] đã có sẵn trong lịch trình [" & m & "]!", vbExclamation
             Exit Sub
         End If
-        Set rsOld = db.OpenRecordset("SELECT ThuTu, NgayThamQuan, SoLuongVeDDDV, MaDVDK, SoLuongDVDK FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbOpenSnapshot)
+        Set rsOld = db.OpenRecordset("SELECT ThuTu, NgayThamQuan, SoLuongVeDDDV, SoLuongDVDK FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbOpenSnapshot)
         If Not rsOld.EOF Then
             ttCu = rsOld!ThuTu
             ngayCu = rsOld!NgayThamQuan
             slVe = Nz(rsOld!SoLuongVeDDDV, 1)
-            maDV = rsOld!MaDVDK
             slDV = rsOld!SoLuongDVDK
         Else
-            ttCu = Null: ngayCu = Null: slVe = 1: maDV = Null: slDV = Null
+            ttCu = Null: ngayCu = Null: slVe = 1: slDV = Null
         End If
         rsOld.Close
 
         db.Execute "DELETE FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbFailOnError
-        db.Execute "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) VALUES (" & _
+        db.Execute "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) VALUES (" & _
                    SQ(ddMoi) & "," & SQ(m) & "," & IIf(IsNull(ttCu), "Null", CLng(ttCu)) & "," & SqlDate(ngayCu) & ",Null," & slVe & "," & _
-                   IIf(IsNull(maDV), "Null", SQ(maDV)) & "," & IIf(IsNull(maDV), "Null", Nz(slDV, 1)) & ")", dbFailOnError
+                   IIf(IsNull(slDV), "Null", CLng(slDV)) & ")", dbFailOnError
         kq = "Thay thế " & ddCu & " -> " & ddMoi & " (" & lyDo & ")"
         If reOpt Then kqOpt = ToiUuLichTrinh(m, td) Else Call CapNhatQuangDuong(m)
     ElseIf pa = "BO" Then
@@ -1151,21 +1126,21 @@ Public Sub ChayThongKe()
 
     Select Case bc
         Case "TK01"
-            Me!lblMoTaBC.Caption = "TK01: Điểm đến dịch vụ theo Loại điểm đến && Xã/Phường"
+            Me!lblMoTaBC.Caption = "TK01: Điểm đến dịch vụ theo Loại điểm đến && Xã/Phường (Count, Avg Giá vé)"
             sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], x.TenXP AS [Xã / Phường], Count(d.MaDDDV) AS [Số điểm đến], Format(Avg(Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Giá vé TB] " & _
                   "FROM (DiemDenDichVu d INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP " & _
                   "GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV, x.TenXP ORDER BY Count(d.MaDDDV) DESC, l.TenLoaiDDDV, x.TenXP"
             cols = 5: w = "2.2;6.8;5.0;3.8;4.7"
 
         Case "TK02"
-            Me!lblMoTaBC.Caption = "TK02: Đối tác dịch vụ đi kèm theo Loại dịch vụ && Xã/Phường"
+            Me!lblMoTaBC.Caption = "TK02: Đối tác dịch vụ đi kèm theo Loại dịch vụ && Xã/Phường (Count, Avg ChiPhi)"
             sql = "SELECT l.MaLoaiDVDK AS [Mã loại], l.TenLoaiDVDK AS [Loại dịch vụ đi kèm], x.TenXP AS [Xã / Phường], Count(dv.MaDVDK) AS [Số đối tác], Format(Avg(l.ChiPhi),'#,##0') & ' đ' AS [Đơn giá chuẩn] " & _
                   "FROM (DVDiKem dv INNER JOIN LoaiDVDK l ON dv.MaLoaiDVDK=l.MaLoaiDVDK) INNER JOIN XaPhuong x ON dv.MaXP=x.MaXP " & _
                   "GROUP BY l.MaLoaiDVDK, l.TenLoaiDVDK, x.TenXP ORDER BY Count(dv.MaDVDK) DESC, l.TenLoaiDVDK, x.TenXP"
             cols = 5: w = "2.2;6.8;5.0;3.8;4.7"
 
         Case "TK03"
-            Me!lblMoTaBC.Caption = "TK03: Lượt lập Lịch trình && tổng quãng đường theo Nhân viên " & Format(tu, "dd/mm/yyyy") & " - " & Format(den, "dd/mm/yyyy")
+            Me!lblMoTaBC.Caption = "TK03: Lượt lập Lịch trình && tổng quãng đường theo Nhân viên (" & Format(tu, "dd/mm/yyyy") & " - " & Format(den, "dd/mm/yyyy") & ")"
             sql = "SELECT Year(lt.NgayBD) AS [Năm], nv.MaNV AS [Mã NV], nv.HoNV & ' ' & nv.TenNV AS [Nhân viên phụ trách], lnv.TenLoaiNV AS [Chức vụ], Count(lt.MaLT) AS [Số lịch trình], Format(Sum(Nz(lt.QuangDuong,0)),'0.00') & ' km' AS [Tổng quãng đường] " & _
                   "FROM (LichTrinh lt INNER JOIN NhanVien nv ON lt.MaNV=nv.MaNV) INNER JOIN LoaiNV lnv ON nv.MaLoaiNV=lnv.MaLoaiNV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
@@ -1173,7 +1148,7 @@ Public Sub ChayThongKe()
             cols = 6: w = "2.0;2.0;5.5;4.8;3.5;4.8"
 
         Case "TK04"
-            Me!lblMoTaBC.Caption = "TK04: Tần suất ghé thăm Điểm đến && Tổng số vé dự kiến"
+            Me!lblMoTaBC.Caption = "TK04: Tần suất ghé thăm Điểm đến && Tổng số vé dự kiến (Sum(SoLuongVeDDDV))"
             sql = "SELECT d.MaDDDV AS [Mã], d.TenDDDV AS [Tên điểm đến], l.TenLoaiDDDV AS [Loại hình], Count(c.MaLT) AS [Tổng lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Sum(IIf(c.GioDen Is Not Null And c.NgayThamQuan<Date(),1,0)) AS [Đã đi] " & _
                   "FROM ((ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT) INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
@@ -1181,7 +1156,7 @@ Public Sub ChayThongKe()
             cols = 6: w = "1.8;7.5;4.8;2.8;2.8;3.0"
 
         Case "TK05"
-            Me!lblMoTaBC.Caption = "TK05: Cơ cấu Khách hàng theo Hạng thành viên && Giới tính"
+            Me!lblMoTaBC.Caption = "TK05: Cơ cấu Khách hàng theo Hạng thành viên (LoaiKH) && Giới tính"
             sql = "SELECT l.MaLoaiKH AS [Mã hạng], l.TenLoaiKH AS [Hạng thành viên], Nz(k.GioiTinh,'Chưa rõ') AS [Giới tính], Count(k.MaKH) AS [Số khách hàng] " & _
                   "FROM KhachHang k INNER JOIN LoaiKH l ON k.MaLoaiKH=l.MaLoaiKH " & _
                   "GROUP BY l.MaLoaiKH, l.TenLoaiKH, Nz(k.GioiTinh,'Chưa rõ') ORDER BY Count(k.MaKH) DESC, l.MaLoaiKH"
@@ -1189,10 +1164,10 @@ Public Sub ChayThongKe()
 
         Case "TK06"
             Me!lblMoTaBC.Caption = "TK06: Doanh thu Vé tham quan && DV đi kèm dự kiến theo Loại điểm đến"
-            sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], Count(c.MaLT) AS [Số lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Format(Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Doanh thu vé], Format(Sum(IIf(IsNull(c.MaDVDK),0,Nz(c.SoLuongDVDK,0)*Nz(ldv.ChiPhi,0))),'#,##0') & ' đ' AS [Doanh thu DVĐK] " & _
-                  "FROM ((((ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT) INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV) LEFT JOIN DVDiKem dv ON c.MaDVDK=dv.MaDVDK) LEFT JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK " & _
+            sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], Count(c.MaLT) AS [Số lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Format(Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Doanh thu vé], Format(Sum(IIf(IsNull(c.SoLuongDVDK),0,Nz(c.SoLuongDVDK,0)*GiaDVDKTheoXP(d.MaXP))),'#,##0') & ' đ' AS [Doanh thu DVĐK] " & _
+                  "FROM ((ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT) INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
-                  " GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV ORDER BY Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0) + IIf(IsNull(c.MaDVDK),0,Nz(c.SoLuongDVDK,0)*Nz(ldv.ChiPhi,0))) DESC, l.MaLoaiDDDV"
+                  " GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV ORDER BY Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0) + IIf(IsNull(c.SoLuongDVDK),0,Nz(c.SoLuongDVDK,0)*GiaDVDKTheoXP(d.MaXP))) DESC, l.MaLoaiDDDV"
             cols = 6: w = "2.0;6.2;2.2;2.5;5.0;5.0"
     End Select
 

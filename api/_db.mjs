@@ -60,6 +60,7 @@ const CACHE_TABLES = new Set([
 const DYNAMIC_CACHE_TABLES = new Set([
   "LichTrinh",
   "ChiTietLichTrinh",
+  "sys_ChiTietDVDK",
   "KhachHang",
   "NhanVien",
   "sys_TaiKhoan",

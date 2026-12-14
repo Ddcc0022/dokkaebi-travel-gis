@@ -904,6 +904,11 @@
   }
   .workflow-bar .btn {
     width: 100%;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+    padding: 7px 8px;
     justify-content: center;
   }
 }

@@ -378,9 +378,10 @@ export async function getLookups(db, sess = null) {
 export async function getDashboard(db, sess) {
   requireLoggedIn(sess);
   const ds = await loadGisDataset(db);
-  const [lts, cts, khs, nvs, loaiKhs] = await Promise.all([
+  const [lts, cts, ctDvs, khs, nvs, loaiKhs] = await Promise.all([
     db.selectAll("LichTrinh", "MaLT"),
     db.selectAll("ChiTietLichTrinh"),
+    db.selectAll("sys_ChiTietDVDK"),
     db.selectAll("KhachHang", "MaKH"),
     db.selectAll("NhanVien", "MaNV"),
     db.selectAll("LoaiKH", "MaLoaiKH"),
@@ -395,6 +396,7 @@ export async function getDashboard(db, sess) {
   const scopedLts = sess.role === "Khách hàng" ? lts.filter((l) => l.MaKH === sess.maKH) : lts;
   const scopedLtSet = new Set(scopedLts.map((l) => l.MaLT));
   const scopedCts = cts.filter((c) => scopedLtSet.has(c.MaLT));
+  const scopedCtDvs = ctDvs.filter((b) => scopedLtSet.has(b.MaLT));
 
   let ticketRev = 0;
   let dvRev = 0;
@@ -402,9 +404,10 @@ export async function getDashboard(db, sess) {
     const d = ddMap[c.MaDDDV];
     const soVe = Math.max(1, parseInt(c.SoLuongVeDDDV, 10) || 1);
     if (d) ticketRev += soVe * d.GiaVe;
-    if (c.MaDVDK && dvMap[c.MaDVDK]) {
-      dvRev += Math.max(1, parseInt(c.SoLuongDVDK, 10) || 1) * dvMap[c.MaDVDK].ChiPhi;
-    }
+  }
+  for (const b of scopedCtDvs) {
+    const dv = dvMap[b.MaDVDK];
+    if (dv) dvRev += Math.max(1, parseInt(b.SoLuongDVDK, 10) || 1) * dv.ChiPhi;
   }
   const totalKm = roundN(scopedLts.reduce((s, l) => s + toNum(l.QuangDuong, 0), 0), 2);
   const ticketTotal = roundN(ticketRev, 0);
@@ -441,7 +444,7 @@ export async function getDashboard(db, sess) {
       doanhThuDVDK: dvTotal,
       tongChiPhi: grandTotal,
       tongDoanhThu: grandTotal,
-      luotDatDV: scopedCts.filter((c) => Boolean(c.MaDVDK)).length,
+      luotDatDV: scopedCtDvs.length,
       hangTV: myKh ? (lkhMap[myKh.MaLoaiKH] || myKh.MaLoaiKH) : (sess.title || "Thành viên"),
     },
     charts: {
@@ -682,9 +685,10 @@ export async function extendMembership(db, sess, body) {
 export async function getItineraries(db, sess, q = {}) {
   requireLoggedIn(sess);
   if (sess.role === "Khách vãng lai") throw new ApiError("Khách vãng lai không xem danh sách lịch trình cá nhân.", 403);
-  const [lts, cts, ds, khs, nvs] = await Promise.all([
+  const [lts, cts, ctDvs, ds, khs, nvs] = await Promise.all([
     db.selectAll("LichTrinh", "MaLT"),
     db.selectAll("ChiTietLichTrinh"),
+    db.selectAll("sys_ChiTietDVDK"),
     loadGisDataset(db),
     db.selectAll("KhachHang"),
     db.selectAll("NhanVien"),
@@ -699,7 +703,8 @@ export async function getItineraries(db, sess, q = {}) {
     .filter((l) => (sess.role === "Khách hàng" ? l.MaKH === sess.maKH : true))
     .map((l) => {
       const myCts = cts.filter((c) => c.MaLT === l.MaLT);
-      const summary = summarizeItineraryCosts(myCts, ddMap, dvMap);
+      const myDvs = ctDvs.filter((b) => b.MaLT === l.MaLT);
+      const summary = summarizeItineraryCosts(myCts, ddMap, dvMap, myDvs);
       return {
         ...l,
         TenKhach: khMap[l.MaKH] || l.MaKH,
@@ -725,15 +730,16 @@ export async function getItineraryDetail(db, sess, maLT) {
   if (sess.role === "Khách hàng" && lt.MaKH !== sess.maKH) {
     throw new ApiError("Bạn chỉ có thể xem chi tiết lịch trình của chính mình.", 403);
   }
-  const [cts, ds, kh, nv] = await Promise.all([
+  const [cts, ctDvs, ds, kh, nv] = await Promise.all([
     db.selectWhere("ChiTietLichTrinh", { MaLT: maLT }),
+    db.selectWhere("sys_ChiTietDVDK", { MaLT: maLT }),
     loadGisDataset(db),
     db.selectOne("KhachHang", { MaKH: lt.MaKH }),
     db.selectOne("NhanVien", { MaNV: lt.MaNV }),
   ]);
   const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
   const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
-  const items = enrichItineraryStops(cts, ddMap, dvMap);
+  const items = enrichItineraryStops(cts, ddMap, dvMap, ctDvs);
   const tongVe = items.reduce((s, c) => s + c.ThanhTienVe, 0);
   const tongDv = items.reduce((s, c) => s + c.ThanhTienDVDK, 0);
   const tongTg = items.reduce((s, c) => s + c.ThoiLuongThamQuan, 0);
@@ -817,11 +823,22 @@ export async function saveItinerary(db, sess, body) {
       }
       const soVe = parseInt(pick(it, "SoLuongVeDDDV") ?? 1, 10);
       if (!(soVe > 0)) throw new ApiError(`R12: Số lượng vé điểm đến [${maDD}] phải > 0!`, 400);
-      const maDvdk = strVal(it, "MaDVDK") || null;
-      const soDv = pick(it, "SoLuongDVDK") !== null && pick(it, "SoLuongDVDK") !== undefined && pick(it, "SoLuongDVDK") !== "" ? parseInt(pick(it, "SoLuongDVDK"), 10) : null;
-      if (maDvdk) {
-        if (!dvMap[maDvdk]) throw new ApiError(`Dịch vụ đi kèm [${maDvdk}] không tồn tại!`, 400);
-        if (!(soDv > 0)) throw new ApiError("R15: Khi đặt dịch vụ đi kèm, số lượng (SoLuongDVDK) phải > 0!", 400);
+      if (Array.isArray(it.dvDiKems)) {
+        for (const dvRow of it.dvDiKems) {
+          const maDv = strVal(dvRow, "MaDVDK");
+          if (!maDv) continue;
+          if (!dvMap[maDv]) throw new ApiError(`Dịch vụ đi kèm [${maDv}] không tồn tại!`, 400);
+          const rawQty = pick(dvRow, "SoLuongDVDK");
+          const qDv = rawQty !== null && rawQty !== undefined && rawQty !== "" ? parseInt(rawQty, 10) : 0;
+          if (!(qDv > 0)) throw new ApiError("R15: Khi đặt dịch vụ đi kèm, số lượng (SoLuongDVDK) phải > 0!", 400);
+        }
+      } else {
+        const maDvdk = strVal(it, "MaDVDK") || null;
+        const soDv = pick(it, "SoLuongDVDK") !== null && pick(it, "SoLuongDVDK") !== undefined && pick(it, "SoLuongDVDK") !== "" ? parseInt(pick(it, "SoLuongDVDK"), 10) : null;
+        if (maDvdk) {
+          if (!dvMap[maDvdk]) throw new ApiError(`Dịch vụ đi kèm [${maDvdk}] không tồn tại!`, 400);
+          if (!(soDv > 0)) throw new ApiError("R15: Khi đặt dịch vụ đi kèm, số lượng (SoLuongDVDK) phải > 0!", 400);
+        }
       }
     }
   }
@@ -838,24 +855,96 @@ export async function saveItinerary(db, sess, body) {
   }
 
   if (items) {
+    await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT });
     await db.deleteWhere("ChiTietLichTrinh", { MaLT: maLT });
     for (const it of items) {
-      const maDvdk = strVal(it, "MaDVDK") || null;
-      const rawQty = pick(it, "SoLuongDVDK");
-      const qtyDv = maDvdk ? Math.max(1, parseInt(rawQty ?? 1, 10) || 1) : null;
+      const maDD = strVal(it, "MaDDDV");
+      const rawDvList = Array.isArray(it.dvDiKems)
+        ? it.dvDiKems
+        : (strVal(it, "MaDVDK") ? [{ MaDVDK: strVal(it, "MaDVDK"), SoLuongDVDK: pick(it, "SoLuongDVDK") ?? 1 }] : []);
+      const dvMerged = new Map();
+      for (const dvRow of rawDvList) {
+        const maDv = strVal(dvRow, "MaDVDK");
+        if (!maDv || !dvMap[maDv]) continue;
+        dvMerged.set(maDv, Math.max(1, parseInt(pick(dvRow, "SoLuongDVDK") ?? 1, 10) || 1));
+      }
+      const totalDvQty = Array.from(dvMerged.values()).reduce((s, q) => s + q, 0);
       await db.insert("ChiTietLichTrinh", {
-        MaDDDV: strVal(it, "MaDDDV"),
+        MaDDDV: maDD,
         MaLT: maLT,
         ThuTu: pick(it, "ThuTu") !== null && pick(it, "ThuTu") !== undefined && pick(it, "ThuTu") !== "" ? parseInt(pick(it, "ThuTu"), 10) : null,
         NgayThamQuan: strVal(it, "NgayThamQuan") || null,
         GioDen: strVal(it, "GioDen") ? strVal(it, "GioDen").slice(0, 5) : null,
         SoLuongVeDDDV: Math.max(1, parseInt(pick(it, "SoLuongVeDDDV") ?? 1, 10) || 1),
-        MaDVDK: maDvdk,
-        SoLuongDVDK: qtyDv,
+        SoLuongDVDK: totalDvQty > 0 ? totalDvQty : null,
       });
+      for (const [maDv, qDv] of dvMerged.entries()) {
+        await db.insert("sys_ChiTietDVDK", {
+          MaLT: maLT,
+          MaDDDV: maDD,
+          MaDVDK: maDv,
+          SoLuongDVDK: qDv,
+        });
+      }
     }
   }
 
+  return await getItineraryDetail(db, sess, maLT);
+}
+
+export async function bookService(db, sess, maLT, body) {
+  requireLoggedIn(sess);
+  if (sess.role === "Khách vãng lai") throw new ApiError("Vui lòng đăng nhập để đặt dịch vụ đi kèm.", 403);
+  const lt = await db.selectOne("LichTrinh", { MaLT: maLT });
+  if (!lt) throw new ApiError(`Không tìm thấy lịch trình [${maLT}].`, 404);
+  if (sess.role === "Khách hàng" && lt.MaKH !== sess.maKH) {
+    throw new ApiError("Bạn chỉ được đặt dịch vụ cho lịch trình của chính mình.", 403);
+  }
+  const maDD = strVal(body, "MaDDDV");
+  if (!maDD) throw new ApiError("Thiếu mã điểm đến dịch vụ (MaDDDV).", 400);
+  const stop = await db.selectOne("ChiTietLichTrinh", { MaLT: maLT, MaDDDV: maDD });
+  if (!stop) throw new ApiError(`Chặng [${maDD}] không tồn tại trong lịch trình [${maLT}].`, 404);
+
+  const action = strVal(body, "action").toLowerCase();
+  const maDVDK = strVal(body, "MaDVDK") || null;
+  const replaceAll = Boolean(pick(body, "replace"));
+
+  if (action === "clear" || (!Array.isArray(body.dvDiKems) && !maDVDK)) {
+    await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
+  } else if (action === "remove" || action === "cancel") {
+    if (maDVDK) await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: maDVDK });
+    else await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
+  } else if (Array.isArray(body.dvDiKems) || replaceAll) {
+    const arr = Array.isArray(body.dvDiKems) ? body.dvDiKems : [];
+    const seen = new Map();
+    for (const row of arr) {
+      const m = strVal(row, "MaDVDK");
+      if (!m) continue;
+      if (!(await db.selectOne("DVDiKem", { MaDVDK: m }))) throw new ApiError(`Dịch vụ đi kèm [${m}] không tồn tại!`, 400);
+      const q = parseInt(pick(row, "SoLuongDVDK") ?? 1, 10);
+      if (!(q > 0)) throw new ApiError("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0!", 400);
+      seen.set(m, q);
+    }
+    await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
+    for (const [m, q] of seen.entries()) {
+      await db.insert("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: m, SoLuongDVDK: q });
+    }
+  } else if (maDVDK) {
+    if (!(await db.selectOne("DVDiKem", { MaDVDK: maDVDK }))) throw new ApiError(`Dịch vụ đi kèm [${maDVDK}] không tồn tại!`, 400);
+    const rawQty = pick(body, "SoLuongDVDK");
+    const qty = rawQty !== null && rawQty !== undefined && rawQty !== "" ? parseInt(rawQty, 10) : 1;
+    if (!(qty > 0)) throw new ApiError("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0!", 400);
+    const existing = await db.selectOne("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: maDVDK });
+    if (existing) {
+      await db.updateWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: maDVDK }, { SoLuongDVDK: qty });
+    } else {
+      await db.insert("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: maDVDK, SoLuongDVDK: qty });
+    }
+  }
+
+  const remaining = await db.selectWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
+  const totalQty = remaining.reduce((s, r) => s + (parseInt(r.SoLuongDVDK, 10) || 0), 0);
+  await db.updateWhere("ChiTietLichTrinh", { MaLT: maLT, MaDDDV: maDD }, { SoLuongDVDK: totalQty > 0 ? totalQty : null });
   return await getItineraryDetail(db, sess, maLT);
 }
 
@@ -863,9 +952,10 @@ export async function getStats(db, sess, code = "TK01", from = "", to = "", year
   requireStaffOrAdmin(sess);
   const c = String(code || "TK01").toUpperCase();
   const ds = await loadGisDataset(db);
-  const [lts, cts, khs, nvs, loaiKhs] = await Promise.all([
+  const [lts, cts, ctDvs, khs, nvs, loaiKhs] = await Promise.all([
     db.selectAll("LichTrinh", "MaLT"),
     db.selectAll("ChiTietLichTrinh"),
+    db.selectAll("sys_ChiTietDVDK"),
     db.selectAll("KhachHang", "MaKH"),
     db.selectAll("NhanVien", "MaNV"),
     db.selectAll("LoaiKH", "MaLoaiKH"),
@@ -950,15 +1040,24 @@ export async function getStats(db, sess, code = "TK01", from = "", to = "", year
     return { code: "TK05", title: "TK05: Cơ cấu Khách hàng theo Hạng thành viên & Giới tính", labelKey: "HangThanhVien", valueKey: "SoKhachHang", columns: ["HangThanhVien", "GioiTinh", "SoKhachHang"], rows: Object.values(grp) };
   }
   // TK06
+  const dvByStop = new Map();
+  for (const b of ctDvs) {
+    const k = `${b.MaLT}::${b.MaDDDV}`;
+    if (!dvByStop.has(k)) dvByStop.set(k, []);
+    dvByStop.get(k).push(b);
+  }
   const grp = {};
   for (const ct of filtCts) {
     const d = ddMap[ct.MaDDDV];
     if (!d) continue;
     if (!grp[d.TenLoaiDDDV]) grp[d.TenLoaiDDDV] = { LoaiDiemDen: d.TenLoaiDDDV, SoLuot: 0, TongVe: 0, DoanhThuVe: 0, DoanhThuDVDK: 0, TongDoanhThu: 0 };
     const soVe = Math.max(1, parseInt(ct.SoLuongVeDDDV, 10) || 1);
-    const dv = ct.MaDVDK ? dvMap[ct.MaDVDK] : null;
     const revVe = soVe * d.GiaVe;
-    const revDv = dv ? Math.max(1, parseInt(ct.SoLuongDVDK, 10) || 1) * dv.ChiPhi : 0;
+    let revDv = 0;
+    for (const b of dvByStop.get(`${ct.MaLT}::${ct.MaDDDV}`) || []) {
+      const dv = dvMap[b.MaDVDK];
+      if (dv) revDv += Math.max(1, parseInt(b.SoLuongDVDK, 10) || 1) * dv.ChiPhi;
+    }
     grp[d.TenLoaiDDDV].SoLuot++;
     grp[d.TenLoaiDDDV].TongVe += soVe;
     grp[d.TenLoaiDDDV].DoanhThuVe += revVe;
@@ -1058,8 +1157,11 @@ export async function getMapData(db, sess, mode) {
     if (sess.role === "Khách hàng" && lt.MaKH !== sess.maKH) throw new ApiError("Bạn chỉ có thể xem bản đồ lộ trình của chính mình.", 403);
     const kh = await db.selectOne("KhachHang", { MaKH: lt.MaKH });
     const tenKH = kh ? `${kh.HoKH} ${kh.TenKH}`.trim() : lt.MaKH;
-    const cts = await db.selectWhere("ChiTietLichTrinh", { MaLT: maLT });
-    const items = enrichItineraryStops(cts, ddMap, dvMap);
+    const [cts, ctDvs] = await Promise.all([
+      db.selectWhere("ChiTietLichTrinh", { MaLT: maLT }),
+      db.selectWhere("sys_ChiTietDVDK", { MaLT: maLT }),
+    ]);
+    const items = enrichItineraryStops(cts, ddMap, dvMap, ctDvs);
     const noiO = "Trung tâm TP. Nha Trang — Dokkaebi Travel";
 
     pins.push({
@@ -1145,8 +1247,11 @@ export async function getMapData(db, sess, mode) {
     for (let tIdx = 0; tIdx < lts.length; tIdx++) {
       const lt = lts[tIdx];
       const col = tripColors[tIdx % tripColors.length];
-      const rows = await db.selectWhere("ChiTietLichTrinh", { MaLT: lt.MaLT });
-      const items = enrichItineraryStops(rows, ddMap, dvMap);
+      const [rows, dvRows] = await Promise.all([
+        db.selectWhere("ChiTietLichTrinh", { MaLT: lt.MaLT }),
+        db.selectWhere("sys_ChiTietDVDK", { MaLT: lt.MaLT }),
+      ]);
+      const items = enrichItineraryStops(rows, ddMap, dvMap, dvRows);
       let la = cLat;
       let ln = cLng;
       const homeLabel = `${lt.MaLT}: Trung tâm TP. Nha Trang`;

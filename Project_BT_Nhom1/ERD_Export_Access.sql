@@ -2,7 +2,7 @@
 /* DBMS name:      Microsoft Access 2007+ (ACE / Jet SQL)       */
 /* Project:        He thong toi uu hoa lich trinh ca nhan       */
 /*                 Cong ty TNHH Dokkaebi Travel - TP. Nha Trang */
-/* Synced with:    ERD.cdm / ERD.ldm / ERD.pdm (11 bang, 11 FK) */
+/* Synced with:    ERD.cdm / ERD.ldm / ERD.pdm (11 bang, 53 cot, 10 FK) */
 /*==============================================================*/
 
 CREATE TABLE XaPhuong (
@@ -106,10 +106,8 @@ CREATE TABLE ChiTietLichTrinh (
    NgayThamQuan        DATETIME,
    GioDen              DATETIME,
    SoLuongVeDDDV       INTEGER,
-   MaDVDK              VARCHAR(20),
    SoLuongDVDK         INTEGER,
    CONSTRAINT PK_ChiTietLichTrinh PRIMARY KEY (MaDDDV, MaLT),
    CONSTRAINT FK_CTLT_DiemDen FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu (MaDDDV),
-   CONSTRAINT FK_CTLT_LichTrinh FOREIGN KEY (MaLT) REFERENCES LichTrinh (MaLT),
-   CONSTRAINT FK_CTLT_DVDiKem FOREIGN KEY (MaDVDK) REFERENCES DVDiKem (MaDVDK)
+   CONSTRAINT FK_CTLT_LichTrinh FOREIGN KEY (MaLT) REFERENCES LichTrinh (MaLT)
 );

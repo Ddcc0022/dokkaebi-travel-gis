@@ -389,9 +389,9 @@ namespace DokkaebiApp
                     totalCols += testDb.Query("PRAGMA table_info(" + req + ");").Count;
                     totalFks += testDb.Query("PRAGMA foreign_key_list(" + req + ");").Count;
                 }
-                if (totalCols != 54 || totalFks != 11)
+                if (totalCols != 53 || totalFks != 10)
                 {
-                    error = "Tệp sao lưu chưa đúng lược đồ SPEC v9 (yêu cầu 54 cột, 11 khóa ngoại; hiện có " + totalCols + " cột, " + totalFks + " FK).";
+                    error = "Tệp sao lưu chưa đúng lược đồ ERD 11 bảng (yêu cầu 53 cột, 10 khóa ngoại; hiện có " + totalCols + " cột, " + totalFks + " FK).";
                     return false;
                 }
                 return true;
@@ -460,8 +460,9 @@ namespace DokkaebiApp
                     "AND name IN ('TR_ChiTiet_R12_Insert','TR_ChiTiet_R12_Update','TR_LichTrinh_R12_Update','TR_ChiTiet_R13_GioDen_Insert','TR_ChiTiet_R13_GioDen_Update') " +
                     "AND sql NOT LIKE '%TrangThai%'") ?? 0);
 
-                bool ctMatchesV9 = hasSoLuongVe && hasMaDVDK && hasSoLuongDVDK && !hasLegacyCtCols && ctCols.Count == 8 && hasUniqueOrderIdx && totalFks == 11;
-                if (hasGiaVe && ctMatchesV9 && v9TriggersCount == 5)
+                bool hasSysChiTietDvdk = Query("SELECT name FROM sqlite_master WHERE type='table' AND name='sys_ChiTietDVDK'").Count > 0;
+                bool ctMatchesV9 = hasSoLuongVe && !hasMaDVDK && hasSoLuongDVDK && !hasLegacyCtCols && ctCols.Count == 7 && hasUniqueOrderIdx && totalFks == 10;
+                if (hasGiaVe && ctMatchesV9 && hasSysChiTietDvdk && v9TriggersCount == 5)
                     return;
 
                 IntPtr db = OpenConnection();
@@ -518,8 +519,34 @@ namespace DokkaebiApp
                             ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_DiemDen_MaXP ON DiemDenDichVu(MaXP);");
                         }
 
+                        if (!hasSysChiTietDvdk)
+                        {
+                            ExecRaw(db,
+                                "CREATE TABLE IF NOT EXISTS sys_ChiTietDVDK (" +
+                                "MaLT TEXT NOT NULL, " +
+                                "MaDDDV TEXT NOT NULL, " +
+                                "MaDVDK TEXT NOT NULL, " +
+                                "SoLuongDVDK INTEGER NOT NULL CHECK (SoLuongDVDK > 0), " +
+                                "PRIMARY KEY (MaLT, MaDDDV, MaDVDK), " +
+                                "CONSTRAINT FK_sys_CTDVDK_ChiTiet FOREIGN KEY (MaDDDV, MaLT) REFERENCES ChiTietLichTrinh(MaDDDV, MaLT) ON UPDATE CASCADE ON DELETE CASCADE, " +
+                                "CONSTRAINT FK_sys_CTDVDK_DVDK FOREIGN KEY (MaDVDK) REFERENCES DVDiKem(MaDVDK) ON UPDATE CASCADE ON DELETE RESTRICT" +
+                                ");");
+                            ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_sys_ChiTietDVDK_Stop ON sys_ChiTietDVDK(MaLT, MaDDDV);");
+                            ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_sys_ChiTietDVDK_MaDVDK ON sys_ChiTietDVDK(MaDVDK);");
+                        }
+
                         if (!ctMatchesV9)
                         {
+                            if (hasMaDVDK)
+                            {
+                                ExecRaw(db,
+                                    "INSERT OR IGNORE INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) " +
+                                    "SELECT c.MaLT, c.MaDDDV, c.MaDVDK, " +
+                                    (hasSoLuongDVDK ? "CASE WHEN c.SoLuongDVDK IS NOT NULL AND c.SoLuongDVDK > 0 THEN c.SoLuongDVDK ELSE 1 END " : "1 ") +
+                                    "FROM ChiTietLichTrinh c " +
+                                    "WHERE c.MaDVDK IS NOT NULL AND EXISTS (SELECT 1 FROM DVDiKem dv WHERE dv.MaDVDK = c.MaDVDK);");
+                            }
+
                             ExecRaw(db,
                                 "CREATE TABLE ChiTietLichTrinh_v9 (" +
                                 "MaDDDV TEXT NOT NULL, " +
@@ -527,38 +554,34 @@ namespace DokkaebiApp
                                 "ThuTu INTEGER CONSTRAINT R11_ChiTiet_ThuTu CHECK (ThuTu IS NULL OR ThuTu > 0), " +
                                 "NgayThamQuan TEXT, " +
                                 "GioDen TEXT, " +
-                                "SoLuongVeDDDV INTEGER DEFAULT 1 CONSTRAINT R12_ChiTiet_SoLuongVe CHECK (SoLuongVeDDDV IS NULL OR SoLuongVeDDDV > 0), " +
-                                "MaDVDK TEXT, " +
-                                "SoLuongDVDK INTEGER CONSTRAINT R15_ChiTiet_SoLuongDVDK CHECK ((MaDVDK IS NULL AND (SoLuongDVDK IS NULL OR SoLuongDVDK > 0)) OR (MaDVDK IS NOT NULL AND SoLuongDVDK IS NOT NULL AND SoLuongDVDK > 0)), " +
+                                "SoLuongVeDDDV INTEGER CONSTRAINT R12_ChiTiet_SoLuongVe CHECK (SoLuongVeDDDV IS NULL OR SoLuongVeDDDV > 0), " +
+                                "SoLuongDVDK INTEGER CONSTRAINT R15_ChiTiet_SoLuongDVDK CHECK (SoLuongDVDK IS NULL OR SoLuongDVDK > 0), " +
                                 "PRIMARY KEY (MaDDDV, MaLT), " +
                                 "CONSTRAINT FK_ChiTiet_LichTrinh FOREIGN KEY (MaLT) REFERENCES LichTrinh(MaLT) ON UPDATE CASCADE ON DELETE CASCADE, " +
-                                "CONSTRAINT FK_ChiTiet_DDDV FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu(MaDDDV) ON UPDATE CASCADE ON DELETE RESTRICT, " +
-                                "CONSTRAINT FK_ChiTiet_DVDiKem FOREIGN KEY (MaDVDK) REFERENCES DVDiKem(MaDVDK) ON UPDATE CASCADE ON DELETE RESTRICT" +
+                                "CONSTRAINT FK_ChiTiet_DDDV FOREIGN KEY (MaDDDV) REFERENCES DiemDenDichVu(MaDDDV) ON UPDATE CASCADE ON DELETE RESTRICT" +
                                 ");");
 
                             string veExpr = hasSoLuongVe
                                 ? "CASE WHEN c.SoLuongVeDDDV IS NOT NULL AND c.SoLuongVeDDDV > 0 THEN c.SoLuongVeDDDV ELSE 1 END"
                                 : "1";
-                            string dvExpr = hasMaDVDK
-                                ? "CASE WHEN c.MaDVDK IS NOT NULL AND EXISTS (SELECT 1 FROM DVDiKem dv WHERE dv.MaDVDK = c.MaDVDK) THEN c.MaDVDK ELSE NULL END"
-                                : "NULL";
-                            string slDvExpr = (hasMaDVDK && hasSoLuongDVDK)
-                                ? "CASE WHEN c.MaDVDK IS NOT NULL AND EXISTS (SELECT 1 FROM DVDiKem dv WHERE dv.MaDVDK = c.MaDVDK) THEN (CASE WHEN c.SoLuongDVDK IS NOT NULL AND c.SoLuongDVDK > 0 THEN c.SoLuongDVDK ELSE 1 END) ELSE NULL END"
-                                : "NULL";
+                            string slDvExpr =
+                                "COALESCE((SELECT SUM(s.SoLuongDVDK) FROM sys_ChiTietDVDK s WHERE s.MaLT = c.MaLT AND s.MaDDDV = c.MaDDDV), " +
+                                (hasSoLuongDVDK ? "CASE WHEN c.SoLuongDVDK IS NOT NULL AND c.SoLuongDVDK > 0 THEN c.SoLuongDVDK ELSE NULL END" : "NULL") +
+                                ")";
 
                             ExecRaw(db,
-                                "INSERT INTO ChiTietLichTrinh_v9 (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) " +
+                                "INSERT INTO ChiTietLichTrinh_v9 (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) " +
                                 "SELECT c.MaDDDV, c.MaLT, " +
                                 "CASE WHEN c.ThuTu IS NULL THEN NULL ELSE (" +
                                 "  SELECT COUNT(*) FROM ChiTietLichTrinh c2 " +
                                 "  WHERE c2.MaLT = c.MaLT AND c2.ThuTu IS NOT NULL AND (c2.ThuTu < c.ThuTu OR (c2.ThuTu = c.ThuTu AND c2.MaDDDV <= c.MaDDDV))" +
                                 ") END, " +
-                                "c.NgayThamQuan, c.GioDen, " + veExpr + ", " + dvExpr + ", " + slDvExpr + " " +
+                                "c.NgayThamQuan, c.GioDen, " + veExpr + ", " + slDvExpr + " " +
                                 "FROM ChiTietLichTrinh c;");
                             ExecRaw(db, "DROP TABLE ChiTietLichTrinh;");
                             ExecRaw(db, "ALTER TABLE ChiTietLichTrinh_v9 RENAME TO ChiTietLichTrinh;");
                             ExecRaw(db, "CREATE INDEX IF NOT EXISTS IX_ChiTiet_MaLT ON ChiTietLichTrinh(MaLT);");
-                            ExecRaw(db, "CREATE UNIQUE INDEX IF NOT EXISTS IX_ChiTiet_MaLT_ThuTu ON ChiTietLichTrinh(MaLT, ThuTu) WHERE ThuTu IS NOT NULL;");
+                            ExecRaw(db, "CREATE UNIQUE INDEX IF NOT EXISTS UX_ChiTiet_MaLT_ThuTu ON ChiTietLichTrinh(MaLT, ThuTu) WHERE ThuTu IS NOT NULL;");
                         }
 
                         ExecRaw(db, "DROP TRIGGER IF EXISTS TR_ChiTiet_R12_Insert;");
@@ -720,7 +743,7 @@ namespace DokkaebiApp
             if (m.Contains("KhachHang.SDT") || m.Contains("R7_SDT")) return "R7: Số điện thoại này đã tồn tại trên hệ thống!";
             if (m.Contains("KhachHang.Gmail") || m.Contains("R7_Gmail")) return "R7: Địa chỉ Gmail không hợp lệ hoặc đã tồn tại trên hệ thống!";
             if (m.Contains("FOREIGN KEY constraint failed"))
-                return "Vi phạm liên kết khóa ngoại (FK): Dữ liệu đang được tham chiếu ở bảng khác hoặc mã khóa ngoại không tồn tại (11 FK chuẩn SPEC v9)!";
+                return "Vi phạm liên kết khóa ngoại (FK): Dữ liệu đang được tham chiếu ở bảng khác hoặc mã khóa ngoại không tồn tại (10 FK chuẩn ERD + sys_ChiTietDVDK)!";
             if (m.Contains("NgayKT >= NgayBD") || m.Contains("R1_")) return "R1: Ngày kết thúc lịch trình phải lớn hơn hoặc bằng ngày bắt đầu!";
             if (m.Contains("QuangDuong") || m.Contains("R2_")) return "R2: Quãng đường lịch trình phải >= 0 (và > 0 khi có tuyến ShapeLT)!";
             if (m.Contains("GioDong > GioMo") || m.Contains("R3_")) return "R3: Giờ đóng cửa phải lớn hơn giờ mở cửa!";
@@ -733,7 +756,7 @@ namespace DokkaebiApp
             if (m.Contains("IX_ChiTiet_MaLT_ThuTu") || m.Contains("ChiTietLichTrinh.MaLT, ChiTietLichTrinh.ThuTu") || m.Contains("R13_"))
                 return "R13: Hai chặng trong cùng lịch trình không được trùng thứ tự (ThuTu)!";
             if (m.Contains("SoLuongDVDK") || m.Contains("R15_"))
-                return "R15: Khi đặt dịch vụ đi kèm (MaDVDK), số lượng (SoLuongDVDK) phải lớn hơn 0!";
+                return "R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải lớn hơn 0!";
             if (m.Contains("NgayThamQuan") || m.Contains("GioDen") || m.Contains("SoLuongVeDDDV") || m.Contains("R12_"))
                 return "R12: Ngày tham quan, giờ đến hoặc số lượng vé (SoLuongVeDDDV > 0) không hợp lệ!";
             if (m.Contains("ThuTu") || m.Contains("R11_")) return "R11: Thứ tự điểm dừng trong lịch trình phải lớn hơn 0!";

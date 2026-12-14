@@ -326,8 +326,8 @@ namespace DokkaebiApp
                 if (tblRows.Count != 11)
                     throw new Exception("Expected 11 tables, found " + tblRows.Count);
                 var sysRows = db.Query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'sys_%' ORDER BY name");
-                if (sysRows.Count < 2)
-                    throw new Exception("Expected sys_TaiKhoan & sys_ViTriLive helper tables.");
+                if (sysRows.Count < 3)
+                    throw new Exception("Expected sys_TaiKhoan, sys_ViTriLive & sys_ChiTietDVDK helper tables.");
                 var tblSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var r in tblRows) tblSet.Add(Convert.ToString(r["name"] ?? ""));
                 foreach (string req in expectedTables)
@@ -342,14 +342,14 @@ namespace DokkaebiApp
                     totalCols += db.Query("PRAGMA table_info(" + t + ");").Count;
                     totalFks += db.Query("PRAGMA foreign_key_list(" + t + ");").Count;
                 }
-                if (totalCols != 54)
-                    throw new Exception("Expected 54 columns across 11 tables, got " + totalCols);
-                if (totalFks != 11)
-                    throw new Exception("Expected 11 foreign keys across 11 tables, got " + totalFks);
+                if (totalCols != 53)
+                    throw new Exception("Expected 53 columns across 11 tables, got " + totalCols);
+                if (totalFks != 10)
+                    throw new Exception("Expected 10 foreign keys across 11 tables, got " + totalFks);
 
                 var ctCols = db.Query("PRAGMA table_info(ChiTietLichTrinh);");
-                if (ctCols.Count != 8)
-                    throw new Exception("Expected 8 columns in ChiTietLichTrinh, got " + ctCols.Count);
+                if (ctCols.Count != 7)
+                    throw new Exception("Expected 7 columns in ChiTietLichTrinh, got " + ctCols.Count);
                 var ctColSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var col in ctCols)
                 {
@@ -358,16 +358,17 @@ namespace DokkaebiApp
                     if (string.Equals(cn, "TrangThai", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(cn, "GhiChu", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(cn, "SoLuongDV", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(cn, "MaDVDK", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(cn, "LoaiSuCo", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(cn, "MaDDDVThayThe", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new Exception("ChiTietLichTrinh must NOT contain legacy/derived column: " + cn);
                     }
                 }
-                foreach (string reqCt in new string[] { "MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "MaDVDK", "SoLuongDVDK" })
+                foreach (string reqCt in new string[] { "MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "SoLuongDVDK" })
                 {
                     if (!ctColSet.Contains(reqCt))
-                        throw new Exception("ChiTietLichTrinh missing SPEC v9 column: " + reqCt);
+                        throw new Exception("ChiTietLichTrinh missing column: " + reqCt);
                 }
                 bool hasGiaVeCol = false;
                 foreach (var col in db.Query("PRAGMA table_info(DiemDenDichVu);"))
@@ -384,7 +385,7 @@ namespace DokkaebiApp
                 var fkErrs = db.Query("PRAGMA foreign_key_check;");
                 if (fkErrs.Count > 0)
                     throw new Exception("PRAGMA foreign_key_check failed with " + fkErrs.Count + " error(s).");
-                Console.WriteLine("[PASS] 1. 11 canonical ERD SQLite tables (54 cols), 11 FKs & PRAGMA checks verified.");
+                Console.WriteLine("[PASS] 1. 11 canonical ERD SQLite tables (53 cols), 10 FKs + sys_ChiTietDVDK & PRAGMA checks verified.");
 
                 // Resolve live seed IDs from DB for robust assertions
                 string adminNv = Convert.ToString(db.Scalar("SELECT nv.MaNV FROM NhanVien nv LEFT JOIN LoaiNV l ON nv.MaLoaiNV=l.MaLoaiNV WHERE nv.MaLoaiNV='LNV01' OR l.TenLoaiNV LIKE '%Quản trị%' ORDER BY nv.MaNV LIMIT 1") ?? "NV01");
@@ -404,6 +405,7 @@ namespace DokkaebiApp
                 string loaiDd1 = Convert.ToString(db.Scalar("SELECT MaLoaiDDDV FROM LoaiDDDV ORDER BY MaLoaiDDDV LIMIT 1") ?? "DT");
                 string loaiDv1 = Convert.ToString(db.Scalar("SELECT MaLoaiDVDK FROM LoaiDVDK ORDER BY MaLoaiDVDK LIMIT 1") ?? "XE");
                 string dv1Id = Convert.ToString(db.Scalar("SELECT MaDVDK FROM DVDiKem ORDER BY MaDVDK LIMIT 1") ?? "DV01");
+                string dv2Id = Convert.ToString(db.Scalar("SELECT MaDVDK FROM DVDiKem WHERE MaDVDK<>? ORDER BY MaDVDK LIMIT 1", dv1Id) ?? "DV02");
                 string xp1Id = Convert.ToString(db.Scalar("SELECT MaXP FROM XaPhuong ORDER BY MaXP LIMIT 1") ?? "XP01");
                 var orderedRow = db.QueryOne("SELECT MaLT, ThuTu FROM ChiTietLichTrinh WHERE ThuTu IS NOT NULL ORDER BY MaLT, ThuTu LIMIT 1");
                 string ltWithOrder = orderedRow != null ? Convert.ToString(orderedRow["MaLT"]) : lt1Id;
@@ -421,7 +423,7 @@ namespace DokkaebiApp
                 AssertFails(() => db.Execute("INSERT INTO LichTrinh (MaLT, MaNV, MaKH, NgayBD, NgayKT, QuangDuong) VALUES ('T_FK8',?,'INVALID','2026-12-10','2026-12-11',0)", adminNv), "FK MaKH");
                 AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV) VALUES (?,'INVALID_LT',1,1)", dd1Id), "FK MaLT");
                 AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV) VALUES ('INVALID_DD',?,1,1)", lt3Id), "FK MaDDDV");
-                AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,99,1,'INVALID_DV',1)", ddUnusedInLt3, lt3Id), "FK MaDVDK");
+                AssertFails(() => db.Execute("INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?, 'INVALID_DV', 1)", lt3Id, dd1Id), "FK sys_ChiTietDVDK -> DVDiKem");
 
                 AssertFails(() => db.Execute("INSERT INTO LichTrinh (MaLT, MaNV, MaKH, NgayBD, NgayKT, QuangDuong) VALUES ('T_R1',?,?,'2026-12-10','2026-12-09',0)", adminNv, kh1Id), "R1 NgayKT >= NgayBD");
                 AssertFails(() => db.Execute("INSERT INTO LichTrinh (MaLT, MaNV, MaKH, NgayBD, NgayKT, QuangDuong) VALUES ('T_R2A',?,?,'2026-12-10','2026-12-11',-1)", adminNv, kh1Id), "R2 QuangDuong >= 0");
@@ -443,8 +445,9 @@ namespace DokkaebiApp
                 AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV) VALUES (?,?,99,0)", ddUnusedInLt3, lt3Id), "R12 SoLuongVeDDDV > 0");
                 AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV) VALUES (?,?,?,1)", ddUnusedInLtOrder, ltWithOrder, existingOrderInLt), "R13 Unique (MaLT, ThuTu)");
                 AssertFails(() => db.Execute("INSERT INTO DiemDenDichVu (MaDDDV, MaLoaiDDDV, MaXP, TenDDDV, GioMo, GioDong, ShapeDDDV, GiaVe) VALUES ('T_R14',?,?,'T','08:00','17:00','POINT(109.19 12.24)',-1000)", loaiDd1, xp1Id), "R14 GiaVe >= 0");
-                AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,99,1,?,0)", ddUnusedInLt3, lt3Id, dv1Id), "R15 SoLuongDVDK > 0 when MaDVDK set");
-                Console.WriteLine("[PASS] 2. Database constraints R1-R15 & all 11 FKs verified.");
+                AssertFails(() => db.Execute("INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, SoLuongVeDDDV, SoLuongDVDK) VALUES (?,?,99,1,0)", ddUnusedInLt3, lt3Id), "R15 ChiTietLichTrinh SoLuongDVDK > 0");
+                AssertFails(() => db.Execute("INSERT INTO sys_ChiTietDVDK (MaLT, MaDDDV, MaDVDK, SoLuongDVDK) VALUES (?,?,?,0)", lt3Id, dd1Id, dv1Id), "R15 sys_ChiTietDVDK SoLuongDVDK > 0");
+                Console.WriteLine("[PASS] 2. Database constraints R1-R15, 10 FKs + sys_ChiTietDVDK FKs verified.");
 
                 // 3. Real Username/Password Login + Register + Password Change + Guest
                 var sAdmin = svc.Login(adminNv, "123456");
@@ -543,31 +546,36 @@ namespace DokkaebiApp
                 if (!rptEst.ContainsKey("TongTienVe") || !rptEst.ContainsKey("TongTienDVDK") || !rptEst.ContainsKey("TongChiPhi") || !rptEst.ContainsKey("suggestedServices"))
                     throw new Exception("Expected cost_estimate report to include TongTienVe, TongTienDVDK, TongChiPhi and suggestedServices.");
 
-                // Test BookService + Incident Replacement (DELETE old + INSERT replacement, preserving ThuTu & SoLuongVeDDDV) + Incident Cancel (DELETE) on temp itinerary
+                // Test BookService MULTI-DVDK per 1 DDDV + Incident Replacement (DELETE old + INSERT replacement, preserving ThuTu, SoLuongVeDDDV & sys_ChiTietDVDK) + Incident Cancel
                 svc.SaveItinerary(D(
                     "isNew", true, "MaLT", "T_INC_LT", "MaKH", kh1Id, "MaNV", adminNv,
                     "NgayBD", "2026-12-20", "NgayKT", "2026-12-21",
                     "items", new object[] { D("MaDDDV", ddInLt1, "ThuTu", 1, "NgayThamQuan", "2026-12-20", "GioDen", "09:00", "SoLuongVeDDDV", 3) }));
                 try
                 {
-                    var bookRes = (Dictionary<string, object>)svc.BookService("T_INC_LT", D("MaDDDV", ddInLt1, "MaDVDK", dv1Id, "SoLuongDVDK", 2));
-                    if (Convert.ToString(bookRes["MaDVDK"]) != dv1Id || TravelAlgorithms.IntVal(bookRes["SoLuongDVDK"], 0) != 2)
-                        throw new Exception("Expected BookService to update MaDVDK and SoLuongDVDK.");
-                    var bookedDbRow = db.QueryOne("SELECT MaDVDK, SoLuongDVDK, SoLuongVeDDDV FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddInLt1);
-                    if (bookedDbRow == null || Convert.ToString(bookedDbRow["MaDVDK"]) != dv1Id || TravelAlgorithms.IntVal(bookedDbRow["SoLuongDVDK"], 0) != 2 || TravelAlgorithms.IntVal(bookedDbRow["SoLuongVeDDDV"], 0) != 3)
-                        throw new Exception("BookService did not persist MaDVDK/SoLuongDVDK to ChiTietLichTrinh.");
+                    svc.BookService("T_INC_LT", D("MaDDDV", ddInLt1, "MaDVDK", dv1Id, "SoLuongDVDK", 2));
+                    var bookRes2 = (Dictionary<string, object>)svc.BookService("T_INC_LT", D("MaDDDV", ddInLt1, "MaDVDK", dv2Id, "SoLuongDVDK", 1));
+                    var bookedList = (List<Dictionary<string, object>>)bookRes2["dvDiKems"];
+                    if (bookedList == null || bookedList.Count != 2 || TravelAlgorithms.IntVal(bookRes2["SoLuongDVDK"], 0) != 3)
+                        throw new Exception("Expected BookService to support renting 2+ DVDiKem on 1 DiemDenDichVu (sum qty=3).");
+                    var bookedDbRow = db.QueryOne("SELECT SoLuongDVDK, SoLuongVeDDDV FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddInLt1);
+                    int cntSysDv = TravelAlgorithms.IntVal(db.Scalar("SELECT COUNT(*) FROM sys_ChiTietDVDK WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddInLt1), 0);
+                    if (bookedDbRow == null || cntSysDv != 2 || TravelAlgorithms.IntVal(bookedDbRow["SoLuongDVDK"], 0) != 3 || TravelAlgorithms.IntVal(bookedDbRow["SoLuongVeDDDV"], 0) != 3)
+                        throw new Exception("BookService did not persist multi-DVDK to sys_ChiTietDVDK & ChiTietLichTrinh.");
 
                     svc.ExecuteIncident("T_INC_LT", D("MaDDDV", ddInLt1, "MaDDDVThayThe", ddOtherForLt1, "phuongAn", "THAY", "GhiChu", "Mưa lớn"));
                     var oldRow = db.QueryOne("SELECT MaDDDV FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddInLt1);
-                    var newRow = db.QueryOne("SELECT ThuTu, SoLuongVeDDDV FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddOtherForLt1);
+                    var newRow = db.QueryOne("SELECT ThuTu, SoLuongVeDDDV, SoLuongDVDK FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddOtherForLt1);
+                    int migratedSysDv = TravelAlgorithms.IntVal(db.Scalar("SELECT COUNT(*) FROM sys_ChiTietDVDK WHERE MaLT='T_INC_LT' AND MaDDDV=?", ddOtherForLt1), 0);
                     if (oldRow != null)
                         throw new Exception("Expected old failing stop to be deleted on ExecuteIncident THAY.");
-                    if (newRow == null || TravelAlgorithms.IntVal(newRow["ThuTu"], 0) != 1 || TravelAlgorithms.IntVal(newRow["SoLuongVeDDDV"], 0) != 3)
-                        throw new Exception("Expected replacement stop in ChiTietLichTrinh with preserved ThuTu=1 and SoLuongVeDDDV=3.");
+                    if (newRow == null || TravelAlgorithms.IntVal(newRow["ThuTu"], 0) != 1 || TravelAlgorithms.IntVal(newRow["SoLuongVeDDDV"], 0) != 3 || migratedSysDv != 2)
+                        throw new Exception("Expected replacement stop with preserved ThuTu=1, SoLuongVeDDDV=3 & 2 migrated sys_ChiTietDVDK rows.");
 
                     svc.ExecuteIncident("T_INC_LT", D("MaDDDV", ddOtherForLt1, "phuongAn", "BO", "GhiChu", "Hủy điểm"));
-                    if (TravelAlgorithms.IntVal(db.Scalar("SELECT COUNT(*) FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT'"), -1) != 0)
-                        throw new Exception("Expected ExecuteIncident BO to delete the stop.");
+                    if (TravelAlgorithms.IntVal(db.Scalar("SELECT COUNT(*) FROM ChiTietLichTrinh WHERE MaLT='T_INC_LT'"), -1) != 0 ||
+                        TravelAlgorithms.IntVal(db.Scalar("SELECT COUNT(*) FROM sys_ChiTietDVDK WHERE MaLT='T_INC_LT'"), -1) != 0)
+                        throw new Exception("Expected ExecuteIncident BO to cascade delete stop and sys_ChiTietDVDK.");
                 }
                 finally
                 {
