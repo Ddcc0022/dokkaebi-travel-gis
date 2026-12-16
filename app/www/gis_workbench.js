@@ -866,7 +866,8 @@
       center: ol.proj.fromLonLat(NT_LONLAT),
       zoom: 12.6,
       minZoom: 10,
-      maxZoom: 19
+      maxZoom: 19,
+      constrainResolution: false
     });
 
     const map = new ol.Map({
@@ -874,10 +875,17 @@
       layers: [baseLayer, wardLayer, heatLayer, analysisLayer, routeLayer, customRouteLayer, poiLayer, measureLayer, liveLayer],
       overlays: [popupOverlay],
       view: olView,
+      interactions: ol.interaction.defaults.defaults({
+        pinchZoom: true,
+        pinchRotate: false,
+        doubleClickZoom: true,
+        dragPan: true
+      }),
       controls: ol.control.defaults.defaults({ zoom: true, attribution: true }).extend([
         new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 80 })
       ])
     });
+    if (map.getViewport()) map.getViewport().style.touchAction = "none";
     state.currentMap = map;
 
     const showPopup = (coord3857, html) => {
@@ -1776,22 +1784,31 @@
       } catch {}
     };
 
+    let gpsCenteredOnce = false;
     document.getElementById("olBtnGps").onclick = () => {
       gpsActive = !gpsActive;
       document.getElementById("olBtnGps").classList.toggle("btn-amber", gpsActive);
       if (!gpsActive) {
+        gpsCenteredOnce = false;
         if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
         return;
       }
+      gpsCenteredOnce = false;
       if (navigator.geolocation) {
         gpsWatchId = navigator.geolocation.watchPosition(
           (pos) => {
             pushLiveCoord(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15, (pos.coords.speed || 0) * 3.6);
-            zoomToCoords(pos.coords.latitude, pos.coords.longitude, 15.2);
+            if (!gpsCenteredOnce) {
+              gpsCenteredOnce = true;
+              zoomToCoords(pos.coords.latitude, pos.coords.longitude, 15.2);
+            }
           },
           () => {
             pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 25, 0);
-            zoomToCoords(NT_CENTER[0], NT_CENTER[1], 14.5);
+            if (!gpsCenteredOnce) {
+              gpsCenteredOnce = true;
+              zoomToCoords(NT_CENTER[0], NT_CENTER[1], 14.5);
+            }
           },
           { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
         );
@@ -1857,8 +1874,15 @@
           })
         })
       ],
-      view: new ol.View({ center: ol.proj.fromLonLat([curLng, curLat]), zoom: 14.2 })
+      view: new ol.View({ center: ol.proj.fromLonLat([curLng, curLat]), zoom: 14.2, minZoom: 10, maxZoom: 19, constrainResolution: false }),
+      interactions: ol.interaction.defaults.defaults({
+        pinchZoom: true,
+        pinchRotate: false,
+        doubleClickZoom: true,
+        dragPan: true
+      })
     });
+    if (pMap.getViewport()) pMap.getViewport().style.touchAction = "none";
     state.modalMap = { remove: () => { try { pMap.setTarget(null); } catch {} } };
 
     const updateReadout = (la, ln) => {

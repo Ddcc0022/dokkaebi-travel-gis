@@ -3,6 +3,16 @@
    Maritime Navy (#0f2942) Native App Chrome, Card Tables, Bottom Sheets & GIS
    ============================================================================ */
 
+/* Guarantee full touch-action control for OpenLayers pinch-zoom on touch screens */
+#olMapCanvas,
+#pickerOlMap,
+#olMapCanvas .ol-viewport,
+#pickerOlMap .ol-viewport,
+.ol-canvas-wrap,
+.ol-viewport canvas {
+  touch-action: none !important;
+}
+
 /* Hidden on Desktop (> 820px) */
 .mob-topbar,
 .mob-bottom-nav,
@@ -881,6 +891,27 @@
   .ol-scale-bar {
     bottom: 76px !important;
     left: 10px !important;
+  }
+  .ol-control.ol-zoom {
+    top: 8px;
+    left: 8px;
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 3px 10px rgba(7, 25, 47, 0.22);
+  }
+  .ol-control.ol-zoom button {
+    width: 36px !important;
+    height: 36px !important;
+    font-size: 20px !important;
+    line-height: 36px !important;
+  }
+  .ol-quick-controls {
+    top: 92px;
+    left: 8px;
+  }
+  .ol-quick-controls button {
+    width: 34px;
+    height: 28px;
   }
 
   /* Smooth Mobile Animations & Card Polish */

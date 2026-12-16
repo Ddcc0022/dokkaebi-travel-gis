@@ -39,6 +39,13 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            android.webkit.WebSettings ws = this.bridge.getWebView().getSettings();
+            ws.setSupportZoom(false);
+            ws.setBuiltInZoomControls(false);
+            ws.setDisplayZoomControls(false);
+        }
+
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
         applySystemBarAppearance();
