@@ -1,7 +1,7 @@
 /* ============================================================================
    DOKKAEBI TRAVEL GIS — SERVICE WORKER (NETWORK-FIRST SHELL + CACHE-FIRST TILES)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v11-2";
+const CACHE_NAME = "dokkaebi-gis-v11-3";
 const CORE_ASSETS = [
   "/",
   "/index.html",

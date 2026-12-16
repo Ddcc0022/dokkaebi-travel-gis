@@ -140,6 +140,8 @@
   .main-content {
     padding: 12px 12px calc(80px + env(safe-area-inset-bottom));
     -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
   }
   .main-content.full-bleed {
     padding: 0;
@@ -424,7 +426,8 @@
   }
   .card {
     padding: 13px;
-    overflow: hidden;
+    overflow-x: clip;
+    overflow-y: visible;
   }
   .card-head {
     flex-wrap: wrap;
@@ -563,7 +566,9 @@
     max-height: none !important;
     border: none;
     background: transparent;
-    overflow: visible;
+    overflow: visible !important;
+    overscroll-behavior: auto !important;
+    touch-action: pan-y !important;
   }
 
   table.data-table,
@@ -635,7 +640,12 @@
 
   /* Timeline Stop Cards on Mobile */
   .day-timeline-wrap {
-    max-height: none;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    overscroll-behavior: auto !important;
+    touch-action: pan-y !important;
+    padding-right: 0 !important;
   }
   .stop-timeline-item {
     flex-direction: column;
