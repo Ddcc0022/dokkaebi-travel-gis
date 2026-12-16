@@ -305,6 +305,17 @@ namespace DokkaebiApp
                             result = sfd.FileName;
                     }
                 }
+                else if (action == "save_pdf")
+                {
+                    using (SaveFileDialog sfd = new SaveFileDialog())
+                    {
+                        sfd.Title = "Lưu tệp báo cáo PDF (Dokkaebi Travel)";
+                        sfd.Filter = "PDF Document (*.pdf)|*.pdf";
+                        sfd.FileName = string.IsNullOrEmpty(arg) ? "Dokkaebi_BaoCao.pdf" : arg;
+                        if (sfd.ShowDialog(this) == DialogResult.OK)
+                            result = sfd.FileName;
+                    }
+                }
             });
             return result;
         }

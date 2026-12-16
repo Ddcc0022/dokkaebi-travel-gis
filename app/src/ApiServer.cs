@@ -45,6 +45,7 @@ namespace DokkaebiApp
         private readonly Func<string, string, string> _nativeDialogCallback;
         private readonly bool _onlineProxy;
         private readonly string _cloudBaseUrl;
+        private static readonly JavaScriptSerializer _js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         private HttpListener _listener;
         private Thread _acceptThread;
         private volatile bool _running;
@@ -158,9 +159,52 @@ namespace DokkaebiApp
                    (path == "/api/session" && method == "GET");
         }
 
+        private static bool IsLocalOnlyApiPath(string path)
+        {
+            return path.StartsWith("/api/native/", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(path, "/api/backups", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(path, "/api/backup", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(path, "/api/restore", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void TrySyncCloudAuthResponse(string rawPath, int statusCode, byte[] outBytes)
+        {
+            if (statusCode < 200 || statusCode >= 300 || outBytes == null || outBytes.Length == 0) return;
+            try
+            {
+                if (string.Equals(rawPath, "/api/logout", StringComparison.OrdinalIgnoreCase))
+                {
+                    _svc.Logout();
+                    return;
+                }
+                if (string.Equals(rawPath, "/api/login", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rawPath, "/api/guest", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rawPath, "/api/me", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rawPath, "/api/session", StringComparison.OrdinalIgnoreCase))
+                {
+                    string json = Encoding.UTF8.GetString(outBytes);
+                    var obj = _js.DeserializeObject(json) as Dictionary<string, object>;
+                    if (obj == null) return;
+                    Dictionary<string, object> user = null;
+                    if (obj.ContainsKey("user") && obj["user"] is Dictionary<string, object>)
+                        user = (Dictionary<string, object>)obj["user"];
+                    else if (obj.ContainsKey("data") && obj["data"] is Dictionary<string, object>)
+                    {
+                        var data = (Dictionary<string, object>)obj["data"];
+                        if (data.ContainsKey("user") && data["user"] is Dictionary<string, object>)
+                            user = (Dictionary<string, object>)data["user"];
+                        else if (data.ContainsKey("loggedIn") && Convert.ToBoolean(data["loggedIn"]))
+                            user = data;
+                    }
+                    _svc.SyncCloudSession(user);
+                }
+            }
+            catch { }
+        }
+
         private bool TryProxyToCloud(HttpListenerContext ctx, string method, string rawPath)
         {
-            if (!_onlineProxy || rawPath.StartsWith("/api/native/", StringComparison.OrdinalIgnoreCase))
+            if (!_onlineProxy || IsLocalOnlyApiPath(rawPath))
                 return false;
             try
             {
@@ -211,6 +255,7 @@ namespace DokkaebiApp
                     Stream s = cloudResp.GetResponseStream();
                     if (s != null) s.CopyTo(outMs);
                     byte[] outBytes = outMs.ToArray();
+                    TrySyncCloudAuthResponse(rawPath, (int)cloudResp.StatusCode, outBytes);
                     ctx.Response.StatusCode = (int)cloudResp.StatusCode;
                     ctx.Response.ContentType = string.IsNullOrEmpty(cloudResp.ContentType) ? "application/json; charset=utf-8" : cloudResp.ContentType;
                     ctx.Response.AddHeader("Cache-Control", "no-store");
@@ -265,6 +310,32 @@ namespace DokkaebiApp
                         }
                     }
                     WriteOk(ctx.Response, new Dictionary<string, object> { { "path", saved ?? "" } });
+                    return;
+                }
+                if (path == "/api/native/save-pdf" && method == "POST")
+                {
+                    if (_nativeDialogCallback == null)
+                    {
+                        WriteJson(ctx.Response, 404, new Dictionary<string, object> { { "ok", false }, { "error", "NO_NATIVE_DIALOG" } });
+                        return;
+                    }
+                    string defName = Str(body, "filename");
+                    if (string.IsNullOrEmpty(defName)) defName = "Dokkaebi_BaoCao_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".pdf";
+                    string b64 = Str(body, "base64");
+                    if (string.IsNullOrEmpty(b64))
+                    {
+                        WriteJson(ctx.Response, 400, new Dictionary<string, object> { { "ok", false }, { "error", "MISSING_PDF_DATA" } });
+                        return;
+                    }
+                    byte[] pdfBytes = Convert.FromBase64String(b64);
+                    string saved = _nativeDialogCallback("save_pdf", defName);
+                    if (string.IsNullOrEmpty(saved))
+                    {
+                        WriteOk(ctx.Response, new Dictionary<string, object> { { "cancelled", true } });
+                        return;
+                    }
+                    File.WriteAllBytes(saved, pdfBytes);
+                    WriteOk(ctx.Response, new Dictionary<string, object> { { "path", saved } });
                     return;
                 }
                 if (path == "/api/native/open-url" && method == "POST")

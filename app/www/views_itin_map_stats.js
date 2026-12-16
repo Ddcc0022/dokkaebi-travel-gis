@@ -132,8 +132,9 @@ registerView("itineraries", async (arg = null) => {
             <button class="btn btn-blue btn-sm" id="btnConflicts">${ico("check", 13)} 4. Kiểm tra XĐ</button>
             <button class="btn btn-red btn-sm" id="btnIncident">${ico("alert", 13)} 5. Báo sự cố</button>
             <button class="btn btn-teal btn-sm" id="btnMapLT" title="Xem bản đồ GIS lộ trình hiện tại">${ico("map", 13)} Bản đồ GIS</button>
+            <button class="btn btn-amber btn-sm" id="btnGpsGuideLT" title="Hướng dẫn di chuyển từ vị trí thiết bị hiện tại tới từng ĐĐDV">${ico("gps", 13)} Dẫn đường GPS</button>
             <button class="btn btn-outline btn-sm" id="btnMapKH" title="Xem toàn bộ điểm đến dịch vụ của khách hàng">${ico("compass", 13)} Bản đồ ĐĐDV KH</button>
-            <button class="btn btn-outline btn-sm" id="btnPrintLT">${ico("printer", 13)} In / PDF</button>
+            <button class="btn btn-outline btn-sm" id="btnPrintLT">${ico("printer", 13)} In / Xuất PDF</button>
           </div>
         </div>
 
@@ -1235,6 +1236,15 @@ registerView("itineraries", async (arg = null) => {
   document.getElementById("btnMapLT").onclick = () => {
     saveDraftSnapshot();
     navigate("map", "DRAFT_PREVIEW");
+  };
+
+  document.getElementById("btnGpsGuideLT").onclick = () => {
+    if (!draftStops.length && !curMa) {
+      showToast("Hãy chọn lịch trình hoặc thêm ít nhất 1 điểm đến trước!", "warn");
+      return;
+    }
+    saveDraftSnapshot();
+    navigate("map", dirty || isNew || !curMa ? "GPS_DRAFT" : `GPS_LT:${curMa}`);
   };
 
   document.getElementById("btnMapKH").onclick = () => {

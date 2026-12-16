@@ -394,9 +394,18 @@
       : (state.lookups?.khachHang?.[0] ? `KH:${state.lookups.khachHang[0].MaKH}` : "");
 
     const argStr = String(arg || "DD_ALL").trim();
+    let initGpsGuide = false;
     if (argStr === "DRAFT_PREVIEW" && hasDraft) {
       initMode = "ITINERARY";
       initLtMode = "DRAFT_PREVIEW";
+    } else if (argStr === "GPS_DRAFT" && !isGuest) {
+      initMode = "ITINERARY";
+      initLtMode = hasDraft ? "DRAFT_PREVIEW" : (allowedLts[0] ? `LT:${allowedLts[0].MaLT}` : "DD_ALL");
+      initGpsGuide = true;
+    } else if (argStr.startsWith("GPS_LT:") && !isGuest) {
+      initMode = "ITINERARY";
+      initLtMode = `LT:${argStr.slice(7)}`;
+      initGpsGuide = true;
     } else if (argStr.startsWith("LT:") && !isGuest) {
       initMode = "ITINERARY";
       initLtMode = argStr;
@@ -460,6 +469,7 @@
               <option value="esri">Esri World Street</option>
             </select>
             <button type="button" class="btn btn-teal btn-sm" id="olBtnGps" title="Định vị GPS & Di chuyển thời gian thực">${ico("gps", 14)} Vị trí GPS</button>
+            <button type="button" class="btn btn-amber btn-sm" id="olBtnGuideGps" title="Hướng dẫn lịch trình từ vị trí hiện tại của thiết bị đến từng ĐĐDV">${ico("route", 14)} Dẫn đường GPS</button>
             <button type="button" class="btn btn-outline btn-sm" id="olBtnHeat" title="Bật/Tắt bản đồ mật độ nhiệt">${ico("sparkles", 14)} Nhiệt</button>
             <div class="gis-dropdown">
               <button type="button" class="btn btn-outline btn-sm" id="gisExportDropBtn">${ico("download", 14)} Xuất GIS</button>
@@ -699,6 +709,19 @@
 
               <!-- Directions -->
               <div id="olPaneDirs" class="hidden">
+                <div id="gpsGuideBox" style="background:#F0F9FF;border:1px solid #BAE6FD;border-radius:10px;padding:10px;margin-bottom:10px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+                    <div style="font-weight:800;font-size:12px;color:#0B2545">DẪN ĐƯỜNG TỪ VỊ TRÍ THIẾT BỊ → ĐĐDV</div>
+                    <span class="badge badge-blue" id="gpsGuideBadge">Chưa bật</span>
+                  </div>
+                  <div id="gpsGuideOrigin" style="font-size:11px;color:#334155;margin-bottom:7px">Bấm nút bên dưới để định vị GPS thiết bị và tính lộ trình tới từng điểm đến dịch vụ.</div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+                    <button type="button" class="btn btn-teal btn-xs" id="btnStartDeviceGuide">${ico("gps", 12)} Cập nhật GPS &amp; Dẫn đường</button>
+                    <button type="button" class="btn btn-primary btn-xs hidden" id="btnGuideExportPdf">${ico("download", 12)} Xuất PDF hướng dẫn</button>
+                  </div>
+                  <div id="gpsGuideList" style="display:flex;flex-direction:column;gap:6px"></div>
+                </div>
+
                 <div id="gisDirectionsWrap" class="hidden">
                   <div class="map-dir-header" style="margin-bottom:6px">
                     <span id="gisDirSummary">Lộ trình tuyến đường</span>
@@ -1151,10 +1174,11 @@
       showPopup(ol.proj.fromLonLat([pin.lng, pin.lat]), html);
       setTimeout(() => {
         const bRoute = document.getElementById("olPopRouteHere");
-        if (bRoute) bRoute.onclick = () => {
-          document.getElementById("olRouteStart").value = `${NT_CENTER[0]}, ${NT_CENTER[1]}`;
+        if (bRoute) bRoute.onclick = async () => {
+          const origin = await obtainDevicePosition(true);
+          document.getElementById("olRouteStart").value = `${origin.lat.toFixed(6)}, ${origin.lng.toFixed(6)}`;
           document.getElementById("olRouteEnd").value = `${pin.lat.toFixed(6)}, ${pin.lng.toFixed(6)}`;
-          runCustomRoute();
+          await runCustomRoute();
         };
         const bBuf = document.getElementById("olPopBufferHere");
         if (bBuf) bBuf.onclick = () => runSpatialBufferAt(pin.lat, pin.lng, Number(document.getElementById("olBufferMeters").value || 1500));
@@ -1289,6 +1313,7 @@
                 <div style="font-weight:700;font-size:12.5px;color:var(--navy-900)">${esc(p.title)}</div>
                 <div style="font-size:11px;color:var(--text-subtle)">${esc(p.sub || "")}</div>
               </div>
+              <button type="button" class="btn btn-teal btn-xs" data-guide-pin="${esc(p.id)}" title="Dẫn đường từ vị trí thiết bị tới điểm này">GPS →</button>
             </div>`).join("")
         : `<div class="map-detail-box">Chưa có điểm nào trong chế độ này.</div>`;
 
@@ -1299,6 +1324,15 @@
             zoomToCoords(pin.lat, pin.lng, 15.5);
             showPoiPopup(pin);
           }
+        };
+      });
+      stopWrap.querySelectorAll("[data-guide-pin]").forEach(btn => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const idx = currentPins.findIndex(x => x.id === btn.dataset.guidePin);
+          setRightTab("dirs");
+          if (isMobInit) openDrawerMobile("right");
+          runDeviceToStopsGuide(idx >= 0 ? idx : 0);
         };
       });
 
@@ -1762,7 +1796,19 @@
     document.getElementById("olActPdf").onclick = () => {
       const page = document.getElementById("olPageSize").value;
       const dpi = document.getElementById("olDpi").value;
-      buildOlMapCanvasSnapshot(map, (canvas) => {
+      buildOlMapCanvasSnapshot(map, async (canvas) => {
+        if (typeof window.exportMapCanvasPdf === "function") {
+          const modeTag = getApiMode().replace(/[^A-Za-z0-9_-]/g, "_");
+          await window.exportMapCanvasPdf({
+            mapCanvas: canvas,
+            title: "BẢN ĐỒ WEBGIS DU LỊCH TP. NHA TRANG — DOKKAEBI TRAVEL",
+            subtitle: `Khổ giấy: ${page.toUpperCase()} • Độ phân giải: ${dpi} DPI • Chế độ: ${getApiMode()} • Ngày xuất: ${new Date().toLocaleString("vi-VN")}`,
+            pageSize: page,
+            dpi,
+            filename: `Dokkaebi_WebGIS_${modeTag}.pdf`
+          });
+          return;
+        }
         let dataUrl = "";
         try { dataUrl = canvas.toDataURL("image/png"); } catch {}
         const pa = document.getElementById("printArea");
@@ -1886,6 +1932,217 @@
       livePollTimer = setInterval(pollLiveLocations, 10000);
     }
 
+    // ------------------------------------------------------------------------
+    // DEVICE GPS -> EACH ITINERARY DESTINATION STEP-BY-STEP NAVIGATION GUIDE
+    // ------------------------------------------------------------------------
+    let lastGuideSteps = [];
+    let completedStopKeys = new Set();
+    let activeGuideStopIdx = 0;
+
+    const getCompassDirection = (lat1, lon1, lat2, lon2) => {
+      const dLon = toRad(lon2 - lon1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) - Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      const brng = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+      const dirs = ["Bắc", "Đông Bắc", "Đông", "Đông Nam", "Nam", "Tây Nam", "Tây", "Tây Bắc"];
+      return dirs[Math.round(brng / 45) % 8];
+    };
+
+    const obtainDevicePosition = (forceFresh = false) => new Promise((resolve) => {
+      if (!forceFresh && lastPos && Number.isFinite(lastPos.lat) && Number.isFinite(lastPos.lng)) {
+        resolve({ lat: lastPos.lat, lng: lastPos.lng, accuracy: 15, source: "GPS trực tiếp" });
+        return;
+      }
+      if (!navigator.geolocation) {
+        pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 30, 0);
+        resolve({ lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: 30, source: "Tâm TP. Nha Trang (thiết bị không có GPS)" });
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          const acc = Math.round(pos.coords.accuracy || 15);
+          pushLiveCoord(lat, lng, acc, (pos.coords.speed || 0) * 3.6);
+          resolve({ lat, lng, accuracy: acc, source: `GPS thiết bị (±${acc} m)` });
+        },
+        () => {
+          pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 30, 0);
+          resolve({ lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: 30, source: "Tâm TP. Nha Trang (mặc định khi chưa cấp quyền GPS)" });
+        },
+        { enableHighAccuracy: true, maximumAge: 6000, timeout: 5500 }
+      );
+    });
+
+    const computeLegRoute = async (fromLat, fromLng, toLat, toLng) => {
+      try {
+        const r = await api("GET", `/api/gis/route?fromLat=${fromLat}&fromLng=${fromLng}&toLat=${toLat}&toLng=${toLng}`);
+        return {
+          km: Number(r.km || 0),
+          minutes: Number(r.minutes || 4),
+          streets: Array.isArray(r.streets) && r.streets.length ? r.streets : ["Tuyến đường Nha Trang"],
+          pts: Array.isArray(r.pts) && r.pts.length >= 2 ? r.pts : [[fromLat, fromLng], [toLat, toLng]]
+        };
+      } catch {
+        const km = Number((havKm([fromLat, fromLng], [toLat, toLng]) * 1.24).toFixed(2));
+        return {
+          km,
+          minutes: Math.max(2, Math.round((km / 28) * 60)),
+          streets: ["Tuyến đường nội đô Nha Trang"],
+          pts: [[fromLat, fromLng], [toLat, toLng]]
+        };
+      }
+    };
+
+    const drawGuideRouteOnMap = async (origin, targetPin) => {
+      if (!origin || !targetPin) return;
+      document.getElementById("olRouteStart").value = `${origin.lat.toFixed(6)}, ${origin.lng.toFixed(6)}`;
+      document.getElementById("olRouteEnd").value = `${targetPin.lat.toFixed(6)}, ${targetPin.lng.toFixed(6)}`;
+      await runCustomRoute();
+    };
+
+    const renderGuideCards = (origin) => {
+      const listEl = document.getElementById("gpsGuideList");
+      const badgeEl = document.getElementById("gpsGuideBadge");
+      const pdfBtn = document.getElementById("btnGuideExportPdf");
+      if (!listEl) return;
+      if (!lastGuideSteps.length) {
+        badgeEl.textContent = "Chưa có điểm";
+        pdfBtn?.classList.add("hidden");
+        listEl.innerHTML = `<div class="map-detail-box">Hãy chọn một lịch trình (Chế độ 2) hoặc bật Chế độ 1 có ĐĐDV để hệ thống lập hướng dẫn từng bước từ vị trí thiết bị.</div>`;
+        return;
+      }
+      const doneCnt = lastGuideSteps.filter(st => completedStopKeys.has(st.key)).length;
+      badgeEl.textContent = `${doneCnt}/${lastGuideSteps.length} ĐĐDV`;
+      pdfBtn?.classList.remove("hidden");
+
+      listEl.innerHTML = lastGuideSteps.map((st, idx) => {
+        const isDone = completedStopKeys.has(st.key);
+        const isActive = idx === activeGuideStopIdx;
+        return `
+          <div style="background:${isActive ? "#FFFBEB" : "#FFFFFF"};border:1.5px solid ${isActive ? "#F59E0B" : (isDone ? "#A7F3D0" : "#CBD5E1")};border-radius:8px;padding:8px">
+            <div style="display:flex;align-items:flex-start;gap:7px">
+              <span class="map-dir-num" style="background:${isDone ? "#0D9488" : (isActive ? "#D97706" : (st.pin.color || "#0284C7"))}">${esc(st.pin.num || idx + 1)}</span>
+              <div style="min-width:0;flex:1">
+                <div style="font-weight:700;font-size:12px;color:#0B2545">${esc(st.pin.title)} ${isDone ? `<span class="badge badge-teal" style="font-size:10px">Đã tới</span>` : ""}</div>
+                <div style="font-size:11px;color:#0369A1;font-weight:600;margin-top:2px">Từ thiết bị: ${st.km.toFixed(2)} km (~${st.minutes} phút) • Hướng ${esc(st.compass)}</div>
+                <div style="font-size:11px;color:#475569;margin-top:2px">Qua: ${esc(st.streets.join(" → "))}</div>
+                ${st.subInfo ? `<div style="font-size:10.5px;color:#64748B;margin-top:1px">${esc(st.subInfo)}</div>` : ""}
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+              <button type="button" class="btn ${isActive ? "btn-amber" : "btn-blue"} btn-xs" data-guide-go="${idx}">${ico("route", 11)} Dẫn tới đây</button>
+              <button type="button" class="btn ${isDone ? "btn-outline" : "btn-teal"} btn-xs" data-guide-done="${idx}">${ico("check", 11)} ${isDone ? "Hoàn tác" : "Đã tới ĐĐDV này"}</button>
+            </div>
+          </div>`;
+      }).join("");
+
+      listEl.querySelectorAll("[data-guide-go]").forEach(b => {
+        b.onclick = async () => {
+          const idx = Number(b.dataset.guideGo);
+          activeGuideStopIdx = idx;
+          userInteractedMap = false;
+          renderGuideCards(origin);
+          await drawGuideRouteOnMap(origin, lastGuideSteps[idx]?.pin);
+        };
+      });
+
+      listEl.querySelectorAll("[data-guide-done]").forEach(b => {
+        b.onclick = async () => {
+          const idx = Number(b.dataset.guideDone);
+          const key = lastGuideSteps[idx]?.key;
+          if (!key) return;
+          if (completedStopKeys.has(key)) completedStopKeys.delete(key);
+          else {
+            completedStopKeys.add(key);
+            const nextIdx = lastGuideSteps.findIndex((x, j) => j > idx && !completedStopKeys.has(x.key));
+            if (nextIdx >= 0) {
+              activeGuideStopIdx = nextIdx;
+              await drawGuideRouteOnMap(origin, lastGuideSteps[nextIdx].pin);
+              showToast(`Đã đánh dấu tới [${lastGuideSteps[idx].pin.title}]. Chuyển chỉ dẫn sang [${lastGuideSteps[nextIdx].pin.title}]!`, "ok");
+            } else {
+              showToast("Bạn đã hoàn tất toàn bộ ĐĐDV trong hướng dẫn!", "ok");
+            }
+          }
+          renderGuideCards(origin);
+        };
+      });
+    };
+
+    const runDeviceToStopsGuide = async (focusIdx = null) => {
+      const badgeEl = document.getElementById("gpsGuideBadge");
+      const originEl = document.getElementById("gpsGuideOrigin");
+      if (badgeEl) badgeEl.textContent = "Đang định vị...";
+      const origin = await obtainDevicePosition(true);
+      if (originEl) {
+        originEl.innerHTML = `<b>Vị trí hiện tại:</b> ${origin.lat.toFixed(5)}°N, ${origin.lng.toFixed(5)}°E <span style="color:#0D9488">(${esc(origin.source)})</span>`;
+      }
+      const stops = (currentPins || []).filter(p => p.kind === "DD" || !p.kind || currentPins.length <= 20).slice(0, 20);
+      if (!stops.length) {
+        lastGuideSteps = [];
+        renderGuideCards(origin);
+        return;
+      }
+      const routes = await Promise.all(stops.map(p => computeLegRoute(origin.lat, origin.lng, p.lat, p.lng)));
+      lastGuideSteps = stops.map((p, idx) => {
+        const ddObj = (layersData.destinations || []).find(d => d.MaDDDV === p.id);
+        const subInfo = ddObj ? `Giờ mở: ${ddObj.GioMo || "06:00"}–${ddObj.GioDong || "22:00"} • Giá vé: ${fmtGiaVe(ddObj.GiaVe)}` : (p.sub || "");
+        return {
+          key: `${p.id || idx}:${p.num || idx}`,
+          pin: p,
+          km: routes[idx].km,
+          minutes: routes[idx].minutes,
+          streets: routes[idx].streets,
+          compass: getCompassDirection(origin.lat, origin.lng, p.lat, p.lng),
+          subInfo
+        };
+      });
+      if (focusIdx !== null && focusIdx >= 0 && focusIdx < lastGuideSteps.length) {
+        activeGuideStopIdx = focusIdx;
+      } else {
+        const firstPending = lastGuideSteps.findIndex(x => !completedStopKeys.has(x.key));
+        activeGuideStopIdx = firstPending >= 0 ? firstPending : 0;
+      }
+      userInteractedMap = false;
+      renderGuideCards(origin);
+      await drawGuideRouteOnMap(origin, lastGuideSteps[activeGuideStopIdx]?.pin);
+    };
+
+    document.getElementById("btnStartDeviceGuide").onclick = () => runDeviceToStopsGuide(null);
+    document.getElementById("olBtnGuideGps").onclick = () => {
+      setRightTab("dirs");
+      if (isMobInit) openDrawerMobile("right");
+      runDeviceToStopsGuide(null);
+    };
+    document.getElementById("btnGuideExportPdf").onclick = async () => {
+      if (!lastGuideSteps.length || typeof window.exportStructuredReportPdf !== "function") return;
+      const modeTag = getApiMode().replace(/[^A-Za-z0-9_-]/g, "_");
+      const o = lastPos || { lat: NT_CENTER[0], lng: NT_CENTER[1] };
+      await window.exportStructuredReportPdf({
+        title: `HƯỚNG DẪN LỊCH TRÌNH TỪ VỊ TRÍ THIẾT BỊ — ${getApiMode()}`,
+        metaPairs: [
+          { label: "Vị trí xuất phát (GPS)", value: `${o.lat.toFixed(5)}°N, ${o.lng.toFixed(5)}°E` },
+          { label: "Chế độ bản đồ", value: getApiMode() },
+          { label: "Tổng số ĐĐDV", value: `${lastGuideSteps.length} điểm tham quan` },
+          { label: "Người thực hiện", value: `${s.hoTen || s.role || "Du khách"} (${s.role || ""})`, accent: true }
+        ],
+        sections: [{
+          type: "table",
+          heading: "Chi tiết chỉ dẫn từ vị trí hiện tại tới từng Điểm đến dịch vụ",
+          columns: ["#", "Điểm đến dịch vụ", "Khoảng cách & TG", "Hướng", "Tuyến đường chỉ dẫn", "Thông tin ĐĐDV"],
+          weights: [0.4, 1.5, 1.05, 0.75, 1.75, 1.35],
+          rows: lastGuideSteps.map((st, idx) => [
+            String(st.pin.num || idx + 1),
+            st.pin.title || st.pin.id,
+            `${st.km.toFixed(2)} km (~${st.minutes} ph)`,
+            st.compass,
+            st.streets.join(" -> "),
+            st.subInfo || ""
+          ])
+        }]
+      }, `Dokkaebi_HuongDanGPS_${modeTag}.pdf`);
+    };
+
     window._dktMapCleanup = () => {
       if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
       if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
@@ -1894,6 +2151,11 @@
     };
 
     await loadCurrentMode(true);
+    if (initGpsGuide) {
+      setRightTab("dirs");
+      if (isMobInit) openDrawerMobile("right");
+      await runDeviceToStopsGuide(0);
+    }
   };
 
   // ==========================================================================

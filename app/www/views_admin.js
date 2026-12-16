@@ -380,15 +380,16 @@ registerView("backup", async () => {
 
   const loadList = async () => {
     const data = await api("GET", "/api/backups");
-    document.getElementById("bkpFolder").value = data.folder;
+    const files = Array.isArray(data.files) ? data.files : (Array.isArray(data.backups) ? data.backups : []);
+    document.getElementById("bkpFolder").value = data.folder || data.mode || "Backup cục bộ";
     const kpiVals = document.querySelectorAll(".kpi-val");
-    if (kpiVals[0]) kpiVals[0].textContent = String(data.files.length);
-    if (kpiVals[1]) kpiVals[1].textContent = data.files[0]?.modified || "Chưa có";
+    if (kpiVals[0]) kpiVals[0].textContent = String(files.length);
+    if (kpiVals[1]) kpiVals[1].textContent = files[0]?.modified || "Chưa có";
 
     const tb = document.getElementById("bkpTbody");
-    tb.innerHTML = data.files.length === 0
+    tb.innerHTML = files.length === 0
       ? `<tr><td colspan="4" style="text-align:center;color:var(--text-subtle);padding:20px">Chưa có bản sao lưu nào. Bấm "Sao lưu ngay" để tạo bản đầu tiên.</td></tr>`
-      : data.files.map(f => `
+      : files.map(f => `
           <tr data-path="${esc(f.path)}" class="${f.path === selectedPath ? "selected" : ""}">
             <td><b>${esc(f.name)}</b></td>
             <td class="tabular">${esc(f.modified)}</td>
@@ -650,7 +651,7 @@ async function openPrintTripPicker(defaultType = "itinerary") {
         </div>
       </div>`,
     footHtml: `
-      <button class="btn btn-primary" id="prGoBtn">${ico("printer", 15)} Xem &amp; In phiếu</button>
+      <button class="btn btn-primary" id="prGoBtn">${ico("download", 15)} Xem, In &amp; Xuất PDF</button>
       <button class="btn btn-outline" onclick="closeModal()">Đóng</button>`
   });
   document.getElementById("prGoBtn").onclick = () => {
@@ -694,6 +695,8 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
   }
 
   let html = "";
+  let pdfSpec = null;
+  let pdfFilename = "Dokkaebi_BaoCao.pdf";
   const hdr = (docTitle) => `
     <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #0284C7;padding-bottom:10px;margin-bottom:14px">
       <div style="display:flex;align-items:center;gap:12px">
@@ -717,6 +720,47 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
     const tongTienDVDK = lt.TongTienDVDK ?? rows.reduce((sum, r) => sum + Number(r.ThanhTienDVDK || 0), 0);
     const tongChiPhi = lt.TongChiPhi ?? (tongTienVe + tongTienDVDK);
     const tongPhut = lt.TongThoiGianThamQuan ?? rows.reduce((sum, r) => sum + Number(r.ThoiLuongThamQuan || 60), 0);
+    pdfFilename = `Dokkaebi_LichTrinh_${String(lt.MaLT || id || "BanNhap").replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
+    pdfSpec = {
+      title: `PHIẾU LỊCH TRÌNH DU LỊCH CÁ NHÂN [${lt.MaLT || ""}]`,
+      metaPairs: [
+        { label: "Khách hàng", value: `${lt.HoTenKH || lt.TenKhach || lt.TenKH || lt.MaKH || ""}${lt.SDTKhach ? ` (${lt.SDTKhach})` : ""}` },
+        { label: "Nhân viên phụ trách", value: lt.HoTenNV || lt.TenNV || lt.MaNV || "—" },
+        { label: "Thời gian", value: `${fmtDateVn(lt.NgayBD)} -> ${fmtDateVn(lt.NgayKT)} (${soNgay} ngày)` },
+        { label: "Quãng đường & Thời lượng", value: `${Number(lt.QuangDuong || 0).toFixed(2)} km | ${tongPhut} phút` },
+        { label: "Tổng tiền vé & DV", value: `Vé: ${fmtMoney(tongTienVe)} | DVĐK: ${fmtMoney(tongTienDVDK)}` },
+        { label: "Tổng chi phí dự kiến", value: fmtMoney(tongChiPhi), accent: true }
+      ],
+      sections: [
+        {
+          type: "table",
+          heading: "Chi tiết các chặng tham quan & dịch vụ đi kèm",
+          columns: ["#", "Ngày", "Giờ", "Điểm đến tham quan", "SL", "Tiền vé", "Dịch vụ đi kèm", "Tiền DV", "Tổng", "Trạng thái"],
+          weights: [0.45, 0.95, 1.05, 1.85, 0.45, 0.9, 1.65, 0.85, 0.95, 1.15],
+          emptyText: "Lịch trình chưa có điểm tham quan nào.",
+          rows: rows.map(r => [
+            String(r.ThuTu || ""),
+            fmtDateVn(r.NgayThamQuan),
+            `${r.GioDen || ""}${r.GioDi ? ` - ${r.GioDi}` : ""}`,
+            `${r.TenDDDV || r.MaDDDV}${r.TenXP ? `\n(${r.TenXP})` : ""}`,
+            String(r.SoLuongVeDDDV || 1),
+            fmtMoney(r.ThanhTienVe),
+            (r.dvDiKems && r.dvDiKems.length) ? r.dvDiKems.map(x => `${x.TenDVDK || x.MaDVDK} x${x.SoLuongDVDK}`).join("\n") : "—",
+            fmtMoney(r.ThanhTienDVDK),
+            fmtMoney(r.TongThanhTien),
+            r.TrangThai || ""
+          ])
+        },
+        {
+          type: "totals",
+          lines: [
+            { label: "Tổng tiền vé tham quan", value: fmtMoney(tongTienVe) },
+            { label: "Tổng tiền dịch vụ đi kèm", value: fmtMoney(tongTienDVDK) },
+            { label: "TỔNG CHI PHÍ DỰ KIẾN", value: fmtMoney(tongChiPhi), bold: true, accent: true }
+          ]
+        }
+      ]
+    };
     html = hdr(`PHIẾU LỊCH TRÌNH DU LỊCH CÁ NHÂN [${lt.MaLT || ""}]`) + `
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;background:#F8FAFC;border:1px solid #CBD5E1;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px">
         <div><b>Khách hàng:</b> ${esc(lt.HoTenKH || lt.TenKhach || lt.TenKH || lt.MaKH || "")}${lt.SDTKhach ? ` (${esc(lt.SDTKhach)})` : ""}</div>
@@ -755,6 +799,58 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
     const tongTienDVDK = lt.TongTienDVDK ?? stops.reduce((acc, s) => acc + Number(s.ThanhTienDVDK || 0), 0);
     const tongChiPhi = lt.TongChiPhi ?? (tongTienVe + tongTienDVDK);
     const tongPhut = lt.TongThoiGianThamQuan ?? stops.reduce((acc, s) => acc + Number(s.ThoiLuongThamQuan || 60), 0);
+    pdfFilename = `Dokkaebi_DuToan_${String(lt.MaLT || id || "BanNhap").replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
+    pdfSpec = {
+      title: `PHIẾU DỰ TOÁN CHI PHÍ VÉ THAM QUAN & DỊCH VỤ ĐI KÈM — ${lt.MaLT || ""}`,
+      metaPairs: [
+        { label: "Khách hàng", value: `${lt.HoTenKH || lt.TenKhach || lt.TenKH || lt.MaKH || ""}${lt.SDTKhach ? ` (${lt.SDTKhach})` : ""}` },
+        { label: "Thời gian", value: `${fmtDateVn(lt.NgayBD)} -> ${fmtDateVn(lt.NgayKT)} (${soNgay} ngày)` },
+        { label: "Nhân viên phụ trách", value: lt.HoTenNV || lt.TenNV || lt.MaNV || "—" },
+        { label: "Quãng đường & Tổng TG", value: `${Number(lt.QuangDuong || 0).toFixed(2)} km | ${tongPhut} phút` }
+      ],
+      sections: [
+        {
+          type: "table",
+          heading: "1. Dự toán chi phí vé & dịch vụ đã đặt theo từng chặng",
+          columns: ["TT", "Ngày", "Điểm tham quan", "SL x Đơn giá", "Tiền vé", "DV đi kèm (SL x Đơn giá)", "Tiền DV", "Thành tiền"],
+          weights: [0.45, 0.95, 1.85, 1.15, 0.9, 1.85, 0.9, 1.0],
+          emptyText: "Lịch trình chưa có điểm tham quan nào.",
+          rows: stops.map(s => [
+            String(s.ThuTu || ""),
+            fmtDateVn(s.NgayThamQuan),
+            `${s.TenDDDV || s.MaDDDV || ""}\n(${s.TenXP || ""} • ${s.TrangThai || ""})`,
+            `${s.SoLuongVeDDDV} x ${fmtGiaVe(s.GiaVe)}`,
+            fmtMoney(s.ThanhTienVe),
+            (s.dvDiKems && s.dvDiKems.length) ? s.dvDiKems.map(x => `${x.TenDVDK || x.MaDVDK} (${x.SoLuongDVDK} x ${fmtMoney(x.DonGiaDVDK ?? x.ChiPhi ?? 0)})`).join("\n") : "—",
+            fmtMoney(s.ThanhTienDVDK),
+            fmtMoney(s.TongThanhTien)
+          ])
+        },
+        {
+          type: "totals",
+          lines: [
+            { label: "Tổng tiền vé tham quan (TongTienVe)", value: fmtMoney(tongTienVe) },
+            { label: "Tổng tiền dịch vụ đi kèm (TongTienDVDK)", value: fmtMoney(tongTienDVDK) },
+            { label: "TỔNG CHI PHÍ DỰ KIẾN (TongChiPhi)", value: fmtMoney(tongChiPhi), bold: true, accent: true }
+          ]
+        },
+        {
+          type: "table",
+          heading: "2. Gợi ý dịch vụ đi kèm cùng Xã/Phường (Tham khảo thêm)",
+          columns: ["Điểm tham quan gần", "Xã/Phường", "Dịch vụ đi kèm", "Loại DV", "Khoảng cách", "Chi phí tham khảo"],
+          weights: [1.5, 1.05, 1.75, 1.2, 0.85, 1.05],
+          emptyText: "Không có gợi ý dịch vụ đi kèm nào cùng Xã/Phường.",
+          rows: suggestions.map(x => [
+            x.TenDDDV || x.MaDDDV || "Cùng khu vực",
+            x.TenXP || x.MaXP || "",
+            x.TenDVDK || x.MaDVDK || "",
+            x.TenLoaiDVDK || x.MaLoaiDVDK || "",
+            x.KhoangCachKm !== undefined && x.KhoangCachKm !== null ? `${Number(x.KhoangCachKm).toFixed(2)} km` : "—",
+            fmtMoney(x.ChiPhi || 0)
+          ])
+        }
+      ]
+    };
     html = hdr(`PHIẾU DỰ TOÁN CHI PHÍ VÉ THAM QUAN & DỊCH VỤ ĐI KÈM — ${lt.MaLT || ""}`) + `
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;background:#F8FAFC;border:1px solid #CBD5E1;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px">
         <div><b>Khách hàng:</b> ${esc(lt.HoTenKH || lt.TenKhach || lt.TenKH || lt.MaKH || "")}${lt.SDTKhach ? ` (${esc(lt.SDTKhach)})` : ""}</div>
@@ -800,6 +896,26 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
       </table>`;
   } else {
     const st = data.stats || { title: "", columns: [], rows: [] };
+    const codeTag = String(statsParams?.code || "TK").replace(/[^A-Za-z0-9_-]/g, "");
+    pdfFilename = `Dokkaebi_ThongKe_${codeTag}.pdf`;
+    pdfSpec = {
+      title: "BÁO CÁO THỐNG KÊ TỔNG HỢP DOKKAEBI TRAVEL",
+      metaPairs: [
+        { label: "Chỉ tiêu thống kê", value: st.title || codeTag },
+        { label: "Phạm vi lọc", value: statsParams?.year ? `Năm ${statsParams.year}` : `${statsParams?.from || "—"} -> ${statsParams?.to || "—"}` },
+        { label: "Người xuất báo cáo", value: `${state.session?.hoTen || state.session?.role || "Hệ thống"} (${state.session?.role || ""})` },
+        { label: "Số dòng dữ liệu", value: `${(st.rows || []).length} dòng`, accent: true }
+      ],
+      sections: [
+        {
+          type: "table",
+          heading: st.title || "Bảng số liệu thống kê",
+          columns: st.columns || [],
+          emptyText: "Không có dữ liệu thống kê phù hợp.",
+          rows: (st.rows || []).map(r => (st.columns || []).map(c => String(r[c] ?? "")))
+        }
+      ]
+    };
     html = hdr("BÁO CÁO THỐNG KÊ TỔNG HỢP DOKKAEBI TRAVEL") + `
       <div style="font-size:14px;font-weight:700;color:#0B2545;margin-bottom:8px">${esc(st.title)}</div>
       <table class="data-table" style="border:1px solid #CBD5E1">
@@ -809,13 +925,27 @@ async function openPrintReport(type, id = "", statsParams = {}, inlineData = nul
   }
 
   showModal({
-    title: "Xem trước & In báo cáo (A4)",
+    title: "Xem trước, In & Xuất file PDF (A4)",
     large: true,
     bodyHtml: `<div id="reportPreviewContent">${html}</div>`,
     footHtml: `
-      <button class="btn btn-primary" id="btnDoPrint">${ico("printer", 15)} In / Xuất PDF</button>
+      <button class="btn btn-teal" id="btnExportPdf">${ico("download", 15)} Tải file PDF</button>
+      <button class="btn btn-primary" id="btnDoPrint">${ico("printer", 15)} In trực tiếp</button>
       <button class="btn btn-outline" onclick="closeModal()">Đóng</button>`
   });
+  document.getElementById("btnExportPdf").onclick = async () => {
+    const btn = document.getElementById("btnExportPdf");
+    if (btn) btn.disabled = true;
+    try {
+      if (typeof window.exportStructuredReportPdf === "function" && pdfSpec) {
+        await window.exportStructuredReportPdf(pdfSpec, pdfFilename);
+      } else {
+        showToast("Không tải được bộ xuất PDF!", "err");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
   document.getElementById("btnDoPrint").onclick = () => {
     document.getElementById("printArea").innerHTML = document.getElementById("reportPreviewContent").innerHTML;
     window.print();

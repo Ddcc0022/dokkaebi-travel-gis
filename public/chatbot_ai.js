@@ -250,22 +250,26 @@
     },
     {
       id: "PRINT_PDF",
-      title: "Xem & In Phiếu Lịch trình / Dự toán chi phí",
+      title: "Xem, In & Xuất file PDF (Phiếu lịch trình / Dự toán / Thống kê)",
       weight: 9,
-      phrases: ["in phieu", "xuat pdf", "phieu lich trinh", "phieu du toan", "in bao cao", "in tour"],
+      phrases: ["in phieu", "xuat pdf", "tai file pdf", "luu pdf", "phieu lich trinh", "phieu du toan", "in bao cao", "in tour"],
       keywords: ["in", "pdf", "phieu", "du toan"],
       buildReply: ({ key }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Bạn cần đăng nhập để xem hoặc in Phiếu Lịch trình cá nhân và Phiếu dự toán chi phí.",
-            actions: [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
+            text: "Bạn cần đăng nhập tài khoản thành viên để xuất file PDF Phiếu Lịch trình cá nhân và Phiếu Dự toán chi phí (riêng bản đồ tổng quan vẫn xuất PDF trực tiếp trên màn hình Bản đồ GIS).",
+            actions: [
+              { label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() },
+              { label: "Mở Bản đồ để xuất PDF", icon: "map", cls: "btn-teal", run: () => navigate("map", "DD_ALL") }
+            ]
           };
         }
         return {
-          text: "Bạn có thể mở xem trước hoặc in khổ A4 hai mẫu phiếu chuẩn của chuyến đi: **Phiếu Lịch trình tối ưu** và **Phiếu Dự toán chi phí vé & dịch vụ đi kèm**.",
+          text: "Mọi mục in của bạn đều có nút **Tải file PDF** (xuất file `.pdf` A4 hoàn chỉnh có dấu tiếng Việt) và **In trực tiếp**! Hãy chọn mẫu bạn muốn mở:",
           actions: [
-            { label: "In Phiếu Lịch trình", icon: "printer", cls: "btn-blue", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("itinerary") },
-            { label: "In Dự toán chi phí", icon: "printer", cls: "btn-primary", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") }
+            { label: "Xuất PDF Lịch trình", icon: "printer", cls: "btn-blue", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("itinerary") },
+            { label: "Xuất PDF Dự toán", icon: "printer", cls: "btn-primary", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") },
+            ...(key === "ADMIN" || key === "STAFF" ? [{ label: "Mở Thống kê xuất PDF", icon: "chart", cls: "btn-teal", run: () => navigate("stats") }] : [])
           ]
         };
       }
@@ -310,32 +314,32 @@
       weight: 9,
       phrases: [
         "ban do", "xem ban do", "mo map", "webgis", "chi duong", "tim duong",
+        "huong dan lich trinh", "dan duong gps", "vi tri thiet bi", "tu vi tri hien tai",
         "vung dem", "ban kinh", "do khoang cach", "do dien tich", "ve tinh",
         "gps", "vi tri cua toi", "phong to", "thu nho", "zoom", "xuat geojson", "ban do cua toi"
       ],
-      keywords: ["ban do", "map", "gis", "duong", "gps", "zoom", "ve tinh", "vung dem", "geojson"],
+      keywords: ["ban do", "map", "gis", "duong", "gps", "zoom", "ve tinh", "vung dem", "geojson", "dan duong"],
       buildReply: ({ key, s, curView }) => {
         if (key === "ANON") {
           return {
-            text: "Hãy bấm nút **Khách tham quan** ở màn hình đăng nhập để mở ngay Bản đồ GIS TP. Nha Trang mà không cần tạo tài khoản!",
+            text: "Hãy bấm nút **Khách tham quan** ở màn hình đăng nhập để mở ngay Bản đồ GIS TP. Nha Trang và dẫn đường từ vị trí thiết bị mà không cần tạo tài khoản!",
             actions: [{ label: "Vào xem Bản đồ ngay", icon: "compass", cls: "btn-teal", run: () => document.getElementById("btnGuestLogin")?.click() }]
           };
         }
         const inMap = curView === "map";
-        const defaultTarget = s.isKH && s.maKH ? ("KH:" + s.maKH) : "DD_ALL";
         return {
           text: (inMap
             ? "Bạn đang ở trên **Bản đồ WebGIS Nha Trang**:\n"
             : "Tôi sẽ đưa bạn tới **Bản đồ WebGIS OpenLayers TP. Nha Trang**:\n") +
-            "• Dùng **2 ngón tay** chụm/tách hoặc bấm nút **+ / −** để tự do phóng to/thu nhỏ.\n" +
-            "• Đổi chế độ xem ở thanh trên cùng: Tổng quan ĐĐDV, Lộ trình theo Mã LT, hoặc ĐĐDV theo Khách hàng.\n" +
-            "• Dùng thanh **Công cụ** để Tìm đường A→B, Đo khoảng cách/diện tích, Vùng đệm & bật **Vị trí GPS**.",
+            "• Bấm **Dẫn đường GPS** (hoặc mở tab **Chỉ dẫn**) để định vị vị trí thiết bị và chỉ đường tới từng ĐĐDV trong lịch trình kèm khoảng cách, thời gian & tên tuyến đường.\n" +
+            "• Dùng **2 ngón tay** chụm/tách hoặc nút **+ / −** để zoom tự do, và bấm **Xuất PDF** để tải bản đồ thành tệp `.pdf`.",
           actions: inMap
             ? [
-                { label: "Bật / Tắt Vị trí GPS", icon: "target", cls: "btn-teal", run: () => document.getElementById("olBtnGps")?.click() },
-                { label: "Zoom toàn TP. Nha Trang", icon: "compass", cls: "btn-outline", run: () => document.getElementById("olCtrlExtent")?.click() }
+                { label: "Dẫn đường GPS → ĐĐDV", icon: "route", cls: "btn-amber", run: () => document.getElementById("olBtnGuideGps")?.click() },
+                { label: "Bật / Tắt Vị trí GPS", icon: "target", cls: "btn-teal", run: () => document.getElementById("olBtnGps")?.click() }
               ]
             : [
+                ...(key === "CUSTOMER" || key === "STAFF" || key === "ADMIN" ? [{ label: "Dẫn đường GPS theo Lịch trình", icon: "route", cls: "btn-amber", run: () => navigate("map", "GPS_DRAFT") }] : []),
                 ...(s.isKH && s.maKH ? [{ label: "Bản đồ ĐĐDV của tôi", icon: "compass", cls: "btn-teal", run: () => navigate("map", "KH:" + s.maKH) }] : []),
                 { label: "Mở Bản đồ GIS Tổng quan", icon: "map", cls: "btn-blue", run: () => navigate("map", "DD_ALL") }
               ]
