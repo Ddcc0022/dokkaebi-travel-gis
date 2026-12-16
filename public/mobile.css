@@ -958,4 +958,24 @@
     padding: 7px 8px;
     justify-content: center;
   }
+
+  /* Mobile Floating AI Chatbot positioning (clears bottom nav & GIS bar) */
+  .ai-fab {
+    right: 12px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    width: 48px;
+    height: 48px;
+  }
+  body.mob-full-bleed .ai-fab {
+    bottom: calc(134px + env(safe-area-inset-bottom));
+  }
+  .ai-panel {
+    left: 10px;
+    right: 10px;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    height: min(68dvh, 490px);
+    max-height: calc(100dvh - 140px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
 }

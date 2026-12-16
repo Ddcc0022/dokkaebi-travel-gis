@@ -134,7 +134,7 @@ function invalidateSwrForWrite(url) {
 
 function prewarmCoreCache() {
   const s = state.session || {};
-  if (!s.loggedIn) return;
+  if (!(s.loggedIn || s.isLoggedIn || s.role)) return;
   setTimeout(() => {
     Promise.allSettled([
       api("GET", "/api/gis/layers"),
@@ -851,12 +851,16 @@ function renderShell({ title, sub = "", showBack = true, actionsHtml = "", fullB
   if (typeof window.syncMobileShell === "function") {
     window.syncMobileShell({ title, sub, fullBleed });
   }
+  if (typeof window.syncAiChatbot === "function") {
+    window.syncAiChatbot();
+  }
 }
 
 // ============================================================================
 // SPLIT LOGIN & REGISTRATION
 // ============================================================================
 function renderLogin() {
+  if (typeof window.closeAiChatbot === "function") window.closeAiChatbot();
   document.getElementById("root").innerHTML = `
     <div class="login-wrap" id="loginScreen">
       <div class="login-card">
@@ -1584,7 +1588,7 @@ registerView("dashboard", renderDashboard);
 async function bootApp() {
   const s = await api("GET", "/api/session");
   state.session = s;
-  if (s.loggedIn) {
+  if (s.loggedIn || s.isLoggedIn || s.role) {
     loadSwrFromStorage();
     await refreshLookups();
     await navigate("dashboard");
@@ -1592,4 +1596,5 @@ async function bootApp() {
   } else {
     renderLogin();
   }
+  if (typeof window.syncAiChatbot === "function") window.syncAiChatbot();
 }
