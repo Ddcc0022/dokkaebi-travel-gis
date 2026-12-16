@@ -65,8 +65,8 @@ const DYNAMIC_CACHE_TABLES = new Set([
   "NhanVien",
   "sys_TaiKhoan",
 ]);
-const CACHE_TTL_MS = 60_000;
-const DYNAMIC_CACHE_TTL_MS = 15_000;
+const CACHE_TTL_MS = 300_000;
+const DYNAMIC_CACHE_TTL_MS = 30_000;
 
 function getCacheTtl(table) {
   if (CACHE_TABLES.has(table)) return CACHE_TTL_MS;

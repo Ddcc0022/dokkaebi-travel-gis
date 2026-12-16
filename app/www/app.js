@@ -54,12 +54,96 @@ function resolveApiUrl(url) {
   return base ? `${base}${url}` : url;
 }
 
+function getSwrScopeKey() {
+  const s = state.session || {};
+  return `dkt_swr_v2:${s.role || "anon"}:${s.maNV || s.maKH || s.username || "guest"}`;
+}
+
+function loadSwrFromStorage() {
+  try {
+    const raw = localStorage.getItem(getSwrScopeKey());
+    if (!raw) return;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== "object") return;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && (now - Number(v.ts || 0) < 1800000)) {
+        state._swr.set(k, v);
+      }
+    }
+  } catch {}
+}
+
+let _swrSaveTimer = null;
+function scheduleSaveSwrToStorage() {
+  if (_swrSaveTimer) return;
+  _swrSaveTimer = setTimeout(() => {
+    _swrSaveTimer = null;
+    try {
+      const out = {};
+      const now = Date.now();
+      for (const [k, v] of state._swr.entries()) {
+        if (v && (now - Number(v.ts || 0) < 1800000)) {
+          out[k] = v;
+        }
+      }
+      const json = JSON.stringify(out);
+      if (json.length < 1_500_000) localStorage.setItem(getSwrScopeKey(), json);
+    } catch {}
+  }, 150);
+}
+
 function clearSwrCache() {
   state._swr.clear();
   state._inflight?.clear();
   try { sessionStorage.removeItem("dkt_lookups_swr"); } catch {}
   try { localStorage.removeItem("dkt_lookups_v11"); } catch {}
+  try { localStorage.removeItem(getSwrScopeKey()); } catch {}
 }
+
+function invalidateSwrForWrite(url) {
+  const u = String(url || "");
+  if (u.includes("/gis/live-location")) return;
+  if (u.startsWith("/api/login") || u.startsWith("/api/logout") || u.startsWith("/api/guest") || u.startsWith("/api/register")) {
+    state.gisLayersCache = null;
+    clearSwrCache();
+    return;
+  }
+  const dropPrefixes = [];
+  if (u.includes("/itinerar")) {
+    dropPrefixes.push("/api/itineraries", "/api/dashboard", "/api/map/LT:", "/api/map/KH:", "/api/stats");
+  } else if (u.includes("/customer")) {
+    dropPrefixes.push("/api/customers", "/api/lookups", "/api/dashboard", "/api/stats", "/api/map/KH:");
+  } else if (u.includes("/destination")) {
+    state.gisLayersCache = null;
+    dropPrefixes.push("/api/destinations", "/api/lookups", "/api/gis/layers", "/api/map/", "/api/dashboard", "/api/stats");
+  } else if (u.includes("/catalog") || u.includes("/account") || u.includes("/backup")) {
+    state.gisLayersCache = null;
+    clearSwrCache();
+    return;
+  } else {
+    state.gisLayersCache = null;
+    clearSwrCache();
+    return;
+  }
+  for (const k of Array.from(state._swr.keys())) {
+    if (dropPrefixes.some(p => k.startsWith(p))) state._swr.delete(k);
+  }
+  scheduleSaveSwrToStorage();
+}
+
+function prewarmCoreCache() {
+  const s = state.session || {};
+  if (!s.loggedIn) return;
+  setTimeout(() => {
+    Promise.allSettled([
+      api("GET", "/api/gis/layers"),
+      api("GET", "/api/dashboard"),
+      ...(s.isGuest ? [] : [api("GET", "/api/itineraries")])
+    ]).catch(() => {});
+  }, 60);
+}
+window.prewarmCoreCache = prewarmCoreCache;
 
 const viewsRegistry = {};
 
@@ -138,7 +222,7 @@ window.ico = function ico(name, size = 18) {
 async function api(method, url, body) {
   const m = String(method || "GET").toUpperCase();
   const isRead = m === "GET";
-  if (!isRead) clearSwrCache();
+  if (!isRead) invalidateSwrForWrite(url);
 
   const headers = {};
   const tok = getAuthToken();
@@ -151,7 +235,7 @@ async function api(method, url, body) {
   }
 
   const targetUrl = resolveApiUrl(url);
-  const canCache = isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live");
+  const canCache = isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live") && !url.includes("/gis/route");
   const fetchFresh = async () => {
     const resp = await fetch(targetUrl, opts);
     const data = await resp.json();
@@ -167,15 +251,17 @@ async function api(method, url, body) {
       if (url === "/api/lookups") {
         try { localStorage.setItem("dkt_lookups_v11", JSON.stringify({ ts: Date.now(), data: data.data })); } catch {}
       }
+      scheduleSaveSwrToStorage();
     }
     return data.data;
   };
 
   if (canCache) {
+    if (state._swr.size === 0) loadSwrFromStorage();
     const cached = state._swr.get(url);
     const age = cached ? (Date.now() - cached.ts) : Infinity;
-    if (cached && age < 25000) return cached.data;
-    if (cached && age < 180000) {
+    if (cached && age < 45000) return cached.data;
+    if (cached && age < 1800000) {
       if (!state._inflight.has(url)) {
         const bg = fetchFresh().catch(() => {}).finally(() => state._inflight.delete(url));
         state._inflight.set(url, bg);
@@ -546,7 +632,7 @@ async function refreshLookups(force = false) {
 
 async function navigate(view, arg = null) {
   if (state.currentMap) {
-    try { state.currentMap.remove(); } catch {}
+    try { state.currentMap.remove ? state.currentMap.remove() : state.currentMap.setTarget?.(null); } catch {}
     state.currentMap = null;
   }
   state.view = view;
@@ -898,6 +984,7 @@ function renderLogin() {
       });
       await refreshLookups();
       await navigate("dashboard");
+      prewarmCoreCache();
     } catch (e) {
       errEl.textContent = e.message;
     }
@@ -912,6 +999,7 @@ function renderLogin() {
       state.session = await api("POST", "/api/guest");
       await refreshLookups();
       await navigate("dashboard");
+      prewarmCoreCache();
     } catch (e) {
       errEl.textContent = e.message;
     }
@@ -1497,8 +1585,10 @@ async function bootApp() {
   const s = await api("GET", "/api/session");
   state.session = s;
   if (s.loggedIn) {
+    loadSwrFromStorage();
     await refreshLookups();
     await navigate("dashboard");
+    prewarmCoreCache();
   } else {
     renderLogin();
   }

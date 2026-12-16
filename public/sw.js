@@ -1,7 +1,7 @@
 /* ============================================================================
-   DOKKAEBI TRAVEL GIS — SERVICE WORKER (PWA OFFLINE + LIVE API)
+   DOKKAEBI TRAVEL GIS — SERVICE WORKER (NETWORK-FIRST SHELL + CACHE-FIRST TILES)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v11-1";
+const CACHE_NAME = "dokkaebi-gis-v11-2";
 const CORE_ASSETS = [
   "/",
   "/index.html",
@@ -43,6 +43,27 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+async function networkFirstWithTimeout(req, timeoutMs = 2500) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const resp = await fetch(req, ctrl ? { signal: ctrl.signal, cache: "no-cache" } : { cache: "no-cache" });
+    if (timer) clearTimeout(timer);
+    if (resp && resp.ok) {
+      cache.put(req, resp.clone()).catch(() => {});
+      return resp;
+    }
+  } catch {}
+  const cached = await cache.match(req);
+  if (cached) return cached;
+  if (req.mode === "navigate") {
+    const shell = await cache.match("/index.html");
+    if (shell) return shell;
+  }
+  return new Response("", { status: 504 });
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (!req || req.method !== "GET") return;
@@ -50,7 +71,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for live API calls (never return stale API cache)
+  // Live API: always hit network directly
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(
       fetch(req).catch(() =>
@@ -63,13 +84,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first for static assets, CSS, JS, tiles, and app shell
-  const isStatic =
+  // Heavy immutable assets (map tiles, OL vendor libs, icons): Cache-First (0 ms)
+  if (
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/tiles/") ||
-    /\.(css|js|png|jpg|jpeg|ico|svg|webmanifest|woff2?)$/i.test(url.pathname);
-
-  if (isStatic || req.mode === "navigate") {
+    /\.(png|jpg|jpeg|ico|svg|woff2?)$/i.test(url.pathname)
+  ) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
@@ -81,11 +101,14 @@ self.addEventListener("fetch", (event) => {
             }
             return resp;
           })
-          .catch(() => {
-            if (req.mode === "navigate") return caches.match("/index.html");
-            return new Response("", { status: 504 });
-          });
+          .catch(() => new Response("", { status: 504 }));
       })
     );
+    return;
+  }
+
+  // HTML / JS / CSS app shell: Network-First so bugfixes apply immediately on reload
+  if (req.mode === "navigate" || /\.(html|js|css|webmanifest)$/i.test(url.pathname) || url.pathname === "/") {
+    event.respondWith(networkFirstWithTimeout(req, 2500));
   }
 });

@@ -341,6 +341,46 @@
       loadGisLayers(false),
       isGuest ? Promise.resolve([]) : api("GET", "/api/itineraries")
     ]);
+    // Helper for 0 ms instant local map mode data (DD_ALL / DV_ALL / XP_ALL) without waiting for network
+    const buildLocalOverviewMapData = (m) => {
+      if (m === "DD_ALL") {
+        return {
+          mode: "DD_ALL",
+          pins: (layersData.destinations || []).map((d, i) => ({
+            num: String(i + 1), kind: "DD", id: d.MaDDDV, title: d.TenDDDV,
+            sub: `${d.TenLoaiDDDV || ""} • ${d.GioMo || ""}-${d.GioDong || ""} • ${Number(d.GiaVe || 0) > 0 ? Number(d.GiaVe).toLocaleString("vi-VN") + " đ" : "Miễn phí"}`,
+            detail: `Mã: ${d.MaDDDV}\nLoại: ${d.TenLoaiDDDV || ""}\nKhu vực: ${d.TenXP || ""}\nGiờ mở cửa: ${d.GioMo || ""}–${d.GioDong || ""}\nGiá vé: ${Number(d.GiaVe || 0) > 0 ? Number(d.GiaVe).toLocaleString("vi-VN") + " đ" : "Miễn phí"}\nWKT: ${d.ShapeDDDV || ""}`,
+            lat: d.ViDo, lng: d.KinhDo, MaLoaiDDDV: d.MaLoaiDDDV, color: "#1F4E79"
+          })),
+          segments: [], directions: []
+        };
+      }
+      if (m === "DV_ALL") {
+        return {
+          mode: "DV_ALL",
+          pins: (layersData.partners || []).map((p, i) => ({
+            num: String(i + 1), kind: "DV", id: p.MaDVDK, title: p.TenDVDK,
+            sub: `${p.TenLoaiDVDK || ""} • ${p.TenXP || ""}`,
+            detail: `Mã DV: ${p.MaDVDK}\nLoại: ${p.TenLoaiDVDK || ""}\nKhu vực: ${p.TenXP || ""}\nChi phí: ${Number(p.ChiPhi || 0).toLocaleString("vi-VN")} đ\nWKT: ${p.ShapeDVDK || ""}`,
+            lat: p.ViDo, lng: p.KinhDo, color: "#2E75B6"
+          })),
+          segments: [], directions: []
+        };
+      }
+      if (m === "XP_ALL") {
+        return {
+          mode: "XP_ALL",
+          pins: (layersData.wards || []).map((w, i) => ({
+            num: String(i + 1), kind: "XP", id: w.MaXP, title: w.TenXP,
+            sub: `${w.MaXP} • ${w.areaKm2 || 0} km²`,
+            detail: `Mã Xã/Phường: ${w.MaXP}\nTên: ${w.TenXP}\nDiện tích: ${w.areaKm2 || 0} km²`,
+            lat: w.ViDo || NT_CENTER[0], lng: w.KinhDo || NT_CENTER[1], color: "#2E8B57"
+          })),
+          segments: [], directions: []
+        };
+      }
+      return null;
+    };
 
     const allowedLts = isGuest
       ? []
@@ -857,7 +897,7 @@
     const popupContentEl = document.getElementById("olPopupContent");
     const popupOverlay = new ol.Overlay({
       element: popupEl,
-      autoPan: { animation: { duration: 180 } },
+      autoPan: isMobInit ? false : { animation: { duration: 180 } },
       positioning: "bottom-center",
       offset: [0, -14]
     });
@@ -870,23 +910,39 @@
       constrainResolution: false
     });
 
+    const mapInteractions = ol.interaction.defaults.defaults({
+      pinchZoom: false,
+      pinchRotate: false,
+      doubleClickZoom: true,
+      dragPan: true
+    }).extend([
+      new ol.interaction.PinchZoom({ duration: 0 })
+    ]);
+
     const map = new ol.Map({
       target: "olMapCanvas",
       layers: [baseLayer, wardLayer, heatLayer, analysisLayer, routeLayer, customRouteLayer, poiLayer, measureLayer, liveLayer],
       overlays: [popupOverlay],
       view: olView,
-      interactions: ol.interaction.defaults.defaults({
-        pinchZoom: true,
-        pinchRotate: false,
-        doubleClickZoom: true,
-        dragPan: true
-      }),
+      interactions: mapInteractions,
       controls: ol.control.defaults.defaults({ zoom: true, attribution: true }).extend([
         new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 80 })
       ])
     });
     if (map.getViewport()) map.getViewport().style.touchAction = "none";
     state.currentMap = map;
+
+    // Never override user's manual zoom/pan once they interact with the map!
+    let userInteractedMap = false;
+    map.on("pointerdrag", () => { userInteractedMap = true; });
+    const vpEl = map.getViewport();
+    if (vpEl) {
+      vpEl.addEventListener("touchstart", (ev) => {
+        if (ev.touches && ev.touches.length >= 2) userInteractedMap = true;
+      }, { passive: true });
+      vpEl.addEventListener("wheel", () => { userInteractedMap = true; }, { passive: true });
+      vpEl.querySelectorAll(".ol-zoom button").forEach(b => b.addEventListener("click", () => { userInteractedMap = true; }));
+    }
 
     const showPopup = (coord3857, html) => {
       popupContentEl.innerHTML = html;
@@ -1141,9 +1197,13 @@
     };
 
     document.getElementById("olCtrlExtent").onclick = () => {
-      olView.animate({ center: ol.proj.fromLonLat(NT_LONLAT), zoom: 12.3, duration: 350 });
+      userInteractedMap = false;
+      olView.animate({ center: ol.proj.fromLonLat(NT_LONLAT), zoom: 12.3, duration: 300 });
     };
-    document.getElementById("olCtrlFit").onclick = fitToCurrentFeatures;
+    document.getElementById("olCtrlFit").onclick = () => {
+      userInteractedMap = false;
+      fitToCurrentFeatures();
+    };
     document.getElementById("olCtrlFull").onclick = () => {
       const el = document.querySelector(".ol-webgis-shell");
       if (!document.fullscreenElement) el?.requestFullscreen?.().catch(() => {});
@@ -1186,7 +1246,12 @@
             stops: snap.stops || []
           });
         } else {
-          mapData = await api("GET", `/api/map/${encodeURIComponent(mode)}`);
+          const localOv = buildLocalOverviewMapData(mode);
+          if (localOv) {
+            mapData = localOv;
+          } else {
+            mapData = await api("GET", `/api/map/${encodeURIComponent(mode)}`);
+          }
         }
       } catch (err) {
         showToast(err.message || "Không tải được lớp dữ liệu bản đồ.", "err");
@@ -1278,12 +1343,12 @@
 
       // Also populate Left Search table cleanly with current domain items
       runLeftSearch();
-      if (shouldFit) fitToCurrentFeatures();
+      if (shouldFit && !userInteractedMap) fitToCurrentFeatures();
     };
 
-    modeSel.onchange = () => { syncModePickers(); loadCurrentMode(true); };
-    ltSel.onchange = () => loadCurrentMode(true);
-    khSel.onchange = () => loadCurrentMode(true);
+    modeSel.onchange = () => { userInteractedMap = false; syncModePickers(); loadCurrentMode(true); };
+    ltSel.onchange = () => { userInteractedMap = false; loadCurrentMode(true); };
+    khSel.onchange = () => { userInteractedMap = false; loadCurrentMode(true); };
 
     // ------------------------------------------------------------------------
     // LEFT PANEL: DAUQUANGLOC SEARCH & ADVANCED SPATIAL/ATTRIBUTE SEARCH
@@ -1876,11 +1941,13 @@
       ],
       view: new ol.View({ center: ol.proj.fromLonLat([curLng, curLat]), zoom: 14.2, minZoom: 10, maxZoom: 19, constrainResolution: false }),
       interactions: ol.interaction.defaults.defaults({
-        pinchZoom: true,
+        pinchZoom: false,
         pinchRotate: false,
         doubleClickZoom: true,
         dragPan: true
-      })
+      }).extend([
+        new ol.interaction.PinchZoom({ duration: 0 })
+      ])
     });
     if (pMap.getViewport()) pMap.getViewport().style.touchAction = "none";
     state.modalMap = { remove: () => { try { pMap.setTarget(null); } catch {} } };

@@ -7,10 +7,16 @@
 #olMapCanvas,
 #pickerOlMap,
 #olMapCanvas .ol-viewport,
+#olMapCanvas .ol-viewport *,
 #pickerOlMap .ol-viewport,
+#pickerOlMap .ol-viewport *,
 .ol-canvas-wrap,
 .ol-viewport canvas {
   touch-action: none !important;
+}
+#olMapCanvas .ol-popup,
+#olMapCanvas .ol-popup * {
+  touch-action: manipulation !important;
 }
 
 /* Hidden on Desktop (> 820px) */

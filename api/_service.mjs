@@ -328,28 +328,24 @@ export function guestLogin() {
 }
 
 export async function getLookups(db, sess = null) {
-  const ds = await loadGisDataset(db);
-  const [loaiDD, loaiDV, loaiKH, loaiNV, nvs, khs, lts] = await Promise.all([
-    db.selectAll("LoaiDDDV", "MaLoaiDDDV"),
-    db.selectAll("LoaiDVDK", "MaLoaiDVDK"),
-    db.selectAll("LoaiKH", "MaLoaiKH"),
-    db.selectAll("LoaiNV", "MaLoaiNV"),
-    db.selectAll("NhanVien", "MaNV"),
-    db.selectAll("KhachHang", "MaKH"),
-    db.selectAll("LichTrinh", "MaLT"),
-  ]);
-  const lnvMap = Object.fromEntries(loaiNV.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
-  const lkhMap = Object.fromEntries(loaiKH.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
   const role = sess?.role || "";
   const isStaffOrAdm = role === "Quản trị viên" || role === "Nhân viên";
   const isKH = role === "Khách hàng";
 
-  const scopedKhs = isStaffOrAdm
-    ? khs
-    : isKH && sess?.maKH
-      ? khs.filter((k) => k.MaKH === sess.maKH)
-      : [];
-  const scopedNvs = isStaffOrAdm || isKH ? nvs : [];
+  const [ds, loaiDD, loaiDV, loaiKH, loaiNV, nvs, khs, lts] = await Promise.all([
+    loadGisDataset(db),
+    db.selectAll("LoaiDDDV", "MaLoaiDDDV"),
+    db.selectAll("LoaiDVDK", "MaLoaiDVDK"),
+    db.selectAll("LoaiKH", "MaLoaiKH"),
+    db.selectAll("LoaiNV", "MaLoaiNV"),
+    isStaffOrAdm || isKH ? db.selectAll("NhanVien", "MaNV") : Promise.resolve([]),
+    isStaffOrAdm ? db.selectAll("KhachHang", "MaKH") : (isKH && sess?.maKH ? db.selectWhere("KhachHang", { MaKH: sess.maKH }) : Promise.resolve([])),
+    isStaffOrAdm ? db.selectAll("LichTrinh", "MaLT") : (isKH && sess?.maKH ? db.selectWhere("LichTrinh", { MaKH: sess.maKH }, "MaLT") : Promise.resolve([])),
+  ]);
+  const lnvMap = Object.fromEntries(loaiNV.map((l) => [l.MaLoaiNV, l.TenLoaiNV]));
+  const lkhMap = Object.fromEntries(loaiKH.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
+  const scopedKhs = khs;
+  const scopedNvs = nvs;
 
   return {
     xaPhuong: ds.wards.map(({ ring, ...w }) => w),
@@ -553,11 +549,36 @@ export async function getCustomerDetail(db, sess, maKH) {
   }
   const kh = await db.selectOne("KhachHang", { MaKH: maKH });
   if (!kh) throw new ApiError(`Không tìm thấy khách hàng [${maKH}].`, 404);
-  const [loais, lts] = await Promise.all([
+  const [loais, lts, nvs, cts, ctDvs, ds] = await Promise.all([
     db.selectAll("LoaiKH"),
     db.selectWhere("LichTrinh", { MaKH: maKH }, "MaLT"),
+    db.selectAll("NhanVien"),
+    db.selectAll("ChiTietLichTrinh"),
+    db.selectAll("sys_ChiTietDVDK"),
+    loadGisDataset(db),
   ]);
   const lMap = Object.fromEntries(loais.map((l) => [l.MaLoaiKH, l.TenLoaiKH]));
+  const nvMap = Object.fromEntries(nvs.map((n) => [n.MaNV, `${n.HoNV} ${n.TenNV}`.trim()]));
+  const ddMap = Object.fromEntries(ds.destinations.map((d) => [d.MaDDDV, d]));
+  const dvMap = Object.fromEntries(ds.partners.map((p) => [p.MaDVDK, p]));
+  const trips = lts
+    .map((l) => {
+      const myCts = cts.filter((c) => c.MaLT === l.MaLT);
+      const myDvs = ctDvs.filter((b) => b.MaLT === l.MaLT);
+      const summary = summarizeItineraryCosts(myCts, ddMap, dvMap, myDvs);
+      return {
+        ...l,
+        TenNV: nvMap[l.MaNV] || l.MaNV || "",
+        HoTenNV: nvMap[l.MaNV] || l.MaNV || "",
+        SoNgay: diffDaysInclusive(l.NgayBD, l.NgayKT),
+        SoDiemDen: summary.count,
+        TongTienVe: summary.tongVe,
+        TongTienDVDK: summary.tongDv,
+        TongChiPhi: summary.tongVe + summary.tongDv,
+        TongThoiGianThamQuan: summary.tongTg,
+      };
+    })
+    .sort((a, b) => String(b.NgayBD || "").localeCompare(String(a.NgayBD || "")) || String(b.MaLT || "").localeCompare(String(a.MaLT || "")));
   const yr = new Date().getFullYear();
   const birthYr = kh.NgaySinh ? parseInt(String(kh.NgaySinh).slice(0, 4), 10) : yr;
   return {
@@ -566,9 +587,10 @@ export async function getCustomerDetail(db, sess, maKH) {
       HoTen: `${kh.HoKH} ${kh.TenKH}`.trim(),
       Tuoi: Number.isFinite(birthYr) ? Math.max(0, yr - birthYr) : null,
       TenLoaiKH: lMap[kh.MaLoaiKH] || kh.MaLoaiKH,
-      SoLichTrinh: lts.length,
+      SoLichTrinh: trips.length,
     },
-    itineraries: lts,
+    trips,
+    itineraries: trips,
   };
 }
 
@@ -1155,12 +1177,12 @@ export async function getMapData(db, sess, mode) {
     const lt = await db.selectOne("LichTrinh", { MaLT: maLT });
     if (!lt) throw new ApiError(`Không tìm thấy lịch trình [${maLT}].`, 404);
     if (sess.role === "Khách hàng" && lt.MaKH !== sess.maKH) throw new ApiError("Bạn chỉ có thể xem bản đồ lộ trình của chính mình.", 403);
-    const kh = await db.selectOne("KhachHang", { MaKH: lt.MaKH });
-    const tenKH = kh ? `${kh.HoKH} ${kh.TenKH}`.trim() : lt.MaKH;
-    const [cts, ctDvs] = await Promise.all([
+    const [kh, cts, ctDvs] = await Promise.all([
+      db.selectOne("KhachHang", { MaKH: lt.MaKH }),
       db.selectWhere("ChiTietLichTrinh", { MaLT: maLT }),
       db.selectWhere("sys_ChiTietDVDK", { MaLT: maLT }),
     ]);
+    const tenKH = kh ? `${kh.HoKH} ${kh.TenKH}`.trim() : lt.MaKH;
     const items = enrichItineraryStops(cts, ddMap, dvMap, ctDvs);
     const noiO = "Trung tâm TP. Nha Trang — Dokkaebi Travel";
 
