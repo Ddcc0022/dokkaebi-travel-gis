@@ -9,13 +9,13 @@
   <meta name="apple-mobile-web-app-title" content="Dokkaebi" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>Dokkaebi Travel — Lịch Trình Du Lịch &amp; Bản Đồ GIS Nha Trang</title>
-  <link rel="icon" href="/assets/dokkaebi.ico" />
-  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=119" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png?v=119" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/assets/dokkaebi.ico?v=120" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png?v=120" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png?v=120" />
+  <link rel="manifest" href="/manifest.webmanifest?v=120" />
   <link rel="stylesheet" href="/assets/ol/ol.css" />
-  <link rel="stylesheet" href="/app.css" />
-  <link rel="stylesheet" href="/mobile.css" />
+  <link rel="stylesheet" href="/app.css?v=120" />
+  <link rel="stylesheet" href="/mobile.css?v=120" />
 </head>
 <body>
   <div id="root"></div>
@@ -24,26 +24,43 @@
   <div id="toastRoot" class="toast-stack"></div>
 
   <script src="/assets/ol/ol.js"></script>
-  <script src="/pdf_export.js"></script>
-  <script src="/smart_engine.js"></script>
-  <script src="/app.js"></script>
-  <script src="/views_admin.js"></script>
-  <script src="/views_crm_cat.js"></script>
-  <script src="/gis_workbench.js"></script>
-  <script src="/views_itin_map_stats.js"></script>
-  <script src="/mobile.js"></script>
-  <script src="/chatbot_ai.js"></script>
+  <script src="/pdf_export.js?v=120"></script>
+  <script src="/smart_engine.js?v=120"></script>
+  <script src="/app.js?v=120"></script>
+  <script src="/views_admin.js?v=120"></script>
+  <script src="/views_crm_cat.js?v=120"></script>
+  <script src="/gis_workbench.js?v=120"></script>
+  <script src="/views_itin_map_stats.js?v=120"></script>
+  <script src="/mobile.js?v=120"></script>
+  <script src="/chatbot_ai.js?v=120"></script>
   <script>
-    if (
-      "serviceWorker" in navigator &&
-      (location.protocol === "https:" ||
-        location.hostname === "localhost" ||
-        location.hostname === "127.0.0.1")
-    ) {
-      window.addEventListener("load", function () {
-        navigator.serviceWorker.register("/sw.js").catch(function () {});
-      });
-    }
+    (function () {
+      var isNative = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
+      if (
+        !isNative &&
+        "serviceWorker" in navigator &&
+        (location.protocol === "https:" ||
+          location.hostname === "localhost" ||
+          location.hostname === "127.0.0.1")
+      ) {
+        var hadCtrl = !!navigator.serviceWorker.controller;
+        var reloaded = false;
+        navigator.serviceWorker.addEventListener("controllerchange", function () {
+          if (hadCtrl && !reloaded) {
+            reloaded = true;
+            window.location.reload();
+          }
+        });
+        window.addEventListener("load", function () {
+          navigator.serviceWorker
+            .register("/sw.js?v=120", { updateViaCache: "none" })
+            .then(function (reg) {
+              try { reg.update(); } catch (e) {}
+            })
+            .catch(function () {});
+        });
+      }
+    })();
     bootApp();
   </script>
 </body>

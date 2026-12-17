@@ -1,70 +1,86 @@
 /* ============================================================================
    DOKKAEBI TRAVEL GIS — SERVICE WORKER (NETWORK-FIRST SHELL + CACHE-FIRST TILES)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v11-9";
+const CACHE_NAME = "dokkaebi-gis-v12-0";
 const CORE_ASSETS = [
   "/",
   "/index.html",
-  "/app.css",
-  "/mobile.css",
-  "/pdf_export.js",
-  "/smart_engine.js",
-  "/app.js",
-  "/mobile.js",
-  "/chatbot_ai.js",
-  "/views_admin.js",
-  "/views_crm_cat.js",
-  "/views_itin_map_stats.js",
-  "/gis_workbench.js",
-  "/manifest.webmanifest",
+  "/app.css?v=120",
+  "/mobile.css?v=120",
+  "/pdf_export.js?v=120",
+  "/smart_engine.js?v=120",
+  "/app.js?v=120",
+  "/mobile.js?v=120",
+  "/chatbot_ai.js?v=120",
+  "/views_admin.js?v=120",
+  "/views_crm_cat.js?v=120",
+  "/views_itin_map_stats.js?v=120",
+  "/gis_workbench.js?v=120",
+  "/manifest.webmanifest?v=120",
   "/assets/ol/ol.css",
   "/assets/ol/ol.js",
-  "/assets/logo.png",
-  "/assets/icon-192.png",
-  "/assets/icon-512.png",
-  "/assets/apple-touch-icon.png",
-  "/assets/dokkaebi.ico"
+  "/assets/logo.png?v=120",
+  "/assets/icon-192.png?v=120",
+  "/assets/icon-512.png?v=120",
+  "/assets/apple-touch-icon.png?v=120",
+  "/assets/dokkaebi.ico?v=120"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      await Promise.allSettled(
-        CORE_ASSETS.map((url) =>
-          fetch(url, { cache: "no-cache" }).then((resp) => {
-            if (resp && resp.ok) return cache.put(url, resp);
-            return null;
-          })
-        )
-      );
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then(async (cache) => {
+        await Promise.allSettled(
+          CORE_ASSETS.map((url) =>
+            fetch(url, { cache: "reload" }).then((resp) => {
+              if (resp && resp.ok) return cache.put(url, resp);
+              return null;
+            })
+          )
+        );
+      })
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys()
+    caches
+      .keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+      .then(async () => {
+        const list = await self.clients.matchAll({ type: "window" });
+        for (const c of list) {
+          c.postMessage({ type: "DKT_SW_UPDATED", version: CACHE_NAME });
+        }
+      })
   );
 });
 
-async function networkFirstWithTimeout(req, timeoutMs = 2500) {
+self.addEventListener("message", (event) => {
+  if (event?.data?.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
+async function networkFirstWithTimeout(req, timeoutMs = 8000) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-    const resp = await fetch(req, ctrl ? { signal: ctrl.signal, cache: "no-cache" } : { cache: "no-cache" });
+    const resp = await fetch(req, ctrl ? { signal: ctrl.signal, cache: "reload" } : { cache: "reload" });
     if (timer) clearTimeout(timer);
     if (resp && resp.ok) {
       cache.put(req, resp.clone()).catch(() => {});
       return resp;
     }
   } catch {}
-  const cached = await cache.match(req);
+  const cached = await cache.match(req) || await cache.match(new URL(req.url).pathname);
   if (cached) return cached;
   if (req.mode === "navigate") {
-    const shell = await cache.match("/index.html");
+    const shell = await cache.match("/index.html") || await cache.match("/");
     if (shell) return shell;
   }
   return new Response("", { status: 504 });
@@ -90,31 +106,30 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Heavy immutable assets (map tiles, OL vendor libs, icons): Cache-First (0 ms)
-  if (
-    url.pathname.startsWith("/assets/") ||
-    url.pathname.startsWith("/tiles/") ||
-    /\.(png|jpg|jpeg|ico|svg|woff2?)$/i.test(url.pathname)
-  ) {
+  // Heavy map vendor libs & offline map tiles: Cache-First (0 ms)
+  if (url.pathname.startsWith("/assets/ol/") || url.pathname.startsWith("/assets/tiles") || url.pathname.startsWith("/tiles/")) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req)
-          .then((resp) => {
-            if (resp && resp.ok) {
-              const copy = resp.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
-            }
-            return resp;
-          })
-          .catch(() => new Response("", { status: 504 }));
-      })
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req)
+            .then((resp) => {
+              if (resp && resp.ok) cache.put(req, resp.clone()).catch(() => {});
+              return resp;
+            })
+            .catch(() => new Response("", { status: 504 }));
+        })
+      )
     );
     return;
   }
 
-  // HTML / JS / CSS app shell: Network-First so bugfixes apply immediately on reload
-  if (req.mode === "navigate" || /\.(html|js|css|webmanifest)$/i.test(url.pathname) || url.pathname === "/") {
-    event.respondWith(networkFirstWithTimeout(req, 2500));
+  // App shell, HTML, JS, CSS, manifest, and brand icons: Network-First so updates apply immediately
+  if (
+    req.mode === "navigate" ||
+    url.pathname === "/" ||
+    /\.(html|js|css|webmanifest|png|jpg|jpeg|ico|svg)$/i.test(url.pathname)
+  ) {
+    event.respondWith(networkFirstWithTimeout(req, 8000));
   }
 });
