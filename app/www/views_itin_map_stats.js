@@ -1376,8 +1376,15 @@ registerView("itineraries", async (arg = null) => {
   document.getElementById("btnShareQrLT").onclick = () => {
     const hdr = collectHeader();
     const khObj = (lu.khachHang || []).find(k => k.MaKH === hdr.MaKH);
+    const nvObj = (lu.nhanVien || []).find(n => n.MaNV === hdr.MaNV);
     window.openShareQrModal?.(
-      { ...hdr, MaLT: curMa || "BanNhap", HoTenKH: khObj?.HoTen || khObj?.TenKH || "Du khách" },
+      {
+        ...hdr,
+        MaLT: curMa || "BanNhap",
+        HoTenKH: khObj?.HoTen || khObj?.TenKH || "Du khách",
+        TenNV: nvObj?.HoTen || nvObj?.TenNV || "",
+        QuangDuong: Number(draftQuangDuong || 0)
+      },
       draftStops.map(sanitizeStopV9)
     );
   };

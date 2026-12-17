@@ -850,7 +850,7 @@
     return bestGrid;
   }
 
-  function renderQrToCanvas(canvas, text, targetCssSize = 280) {
+  function renderQrToCanvas(canvas, text, targetCssSize = 312) {
     const grid = encodeQrMatrix(text);
     const n = grid.length;
     const quiet = 5;
@@ -883,21 +883,33 @@
   // 4. SHARE LINK + QR MODAL + RFC 5545 .ICS CALENDAR EXPORTER
   // ============================================================================
   function buildShareUrl(header = {}, stops = []) {
-    // Compact pipe-delimited payload keeps QR version low & crisp for phone cameras
+    // Compact pipe-delimited payload carrying header, stops & accompanying DVDiKem services
     const rawKh = String(header.HoTenKH || header.TenKhach || "").replace(/[|~]/g, "").trim();
-    const khShort = (!rawKh || rawKh === "Du khách" || rawKh === "(Chưa chọn khách hàng)") ? "" : rawKh.slice(0, 20);
+    const khShort = (!rawKh || rawKh === "Du khách" || rawKh === "(Chưa chọn khách hàng)") ? "" : rawKh.slice(0, 24);
+    const rawNv = String(header.TenNV || "").replace(/[|~]/g, "").trim();
+    const nvShort = (!rawNv || rawNv.startsWith("(")) ? "" : rawNv.slice(0, 24);
+    const kmStr = Number(header.QuangDuong || 0) > 0 ? Number(header.QuangDuong).toFixed(2) : "";
     const headStr = [
       String(header.MaLT || "TOUR").replace(/[|~]/g, ""),
       String(header.NgayBD || "").slice(0, 10),
       String(header.NgayKT || "").slice(0, 10),
-      khShort
+      khShort,
+      nvShort,
+      kmStr
     ].join("|");
-    const stopStr = (stops || []).slice(0, 12).map((x) => [
-      x.MaDDDV,
-      String(x.NgayThamQuan || header.NgayBD || "").slice(5, 10),
-      String(x.GioDen || "08:00").slice(0, 5),
-      Number(x.SoLuongVeDDDV || 1)
-    ].join(",")).join(";");
+    const stopStr = (stops || []).slice(0, 14).map((x) => {
+      const dvList = Array.isArray(x.dvDiKems) && x.dvDiKems.length
+        ? x.dvDiKems
+        : (x.MaDVDK ? [{ MaDVDK: x.MaDVDK, SoLuongDVDK: x.SoLuongDVDK || 1 }] : []);
+      const dvPack = dvList.filter((d) => d && d.MaDVDK).map((d) => `${d.MaDVDK}:${Number(d.SoLuongDVDK || 1)}`).join("+");
+      return [
+        x.MaDDDV,
+        String(x.NgayThamQuan || header.NgayBD || "").slice(5, 10),
+        String(x.GioDen || "08:00").slice(0, 5),
+        Number(x.SoLuongVeDDDV || 1),
+        dvPack
+      ].join(",");
+    }).join(";");
     const utf8 = new TextEncoder().encode(`${headStr}~${stopStr}`);
     let bin = "";
     for (const b of utf8) bin += String.fromCharCode(b);
@@ -925,25 +937,40 @@
           NgayBD: obj.b || "",
           NgayKT: obj.e || "",
           HoTenKH: obj.k || "Du khách",
+          TenNV: "",
+          QuangDuong: 0,
           stops: Array.isArray(obj.s) ? obj.s.map((row, idx) => ({
-            ThuTu: idx + 1, MaDDDV: row[0], NgayThamQuan: row[1], GioDen: row[2], SoLuongVeDDDV: row[3] || 1
+            ThuTu: idx + 1, MaDDDV: row[0], NgayThamQuan: row[1], GioDen: row[2], SoLuongVeDDDV: row[3] || 1, dvDiKems: []
           })) : []
         };
       }
       const [headPart, stopPart = ""] = raw.split("~");
-      const [ma = "TOUR", bd = "", kt = "", kh = "Du khách"] = headPart.split("|");
+      const [ma = "TOUR", bd = "", kt = "", kh = "Du khách", nv = "", km = "0"] = headPart.split("|");
       const yr = bd.slice(0, 4) || String(new Date().getFullYear());
       const stops = stopPart ? stopPart.split(";").filter(Boolean).map((item, idx) => {
-        const [dd, md = "", tm = "08:00", qty = "1"] = item.split(",");
+        const [dd, md = "", tm = "08:00", qty = "1", dvPack = ""] = item.split(",");
+        const dvDiKems = dvPack ? dvPack.split("+").filter(Boolean).map((pair) => {
+          const [maDv, slDv = "1"] = pair.split(":");
+          return { MaDVDK: maDv, SoLuongDVDK: Number(slDv || 1) };
+        }) : [];
         return {
           ThuTu: idx + 1,
           MaDDDV: dd,
           NgayThamQuan: md.length === 5 ? `${yr}-${md}` : (bd || md),
           GioDen: tm,
-          SoLuongVeDDDV: Number(qty || 1)
+          SoLuongVeDDDV: Number(qty || 1),
+          dvDiKems
         };
       }) : [];
-      return { MaLT: ma, NgayBD: bd, NgayKT: kt, HoTenKH: kh, stops };
+      return {
+        MaLT: ma,
+        NgayBD: bd,
+        NgayKT: kt,
+        HoTenKH: kh || "Du khách",
+        TenNV: nv || "",
+        QuangDuong: Number(km || 0),
+        stops
+      };
     } catch {
       return null;
     }
@@ -1049,7 +1076,7 @@
     setTimeout(() => {
       const cv = document.getElementById("dktShareQrCanvas");
       if (cv) {
-        try { renderQrToCanvas(cv, shareUrl, 288); } catch (e) { showToast(e.message, "err"); }
+        try { renderQrToCanvas(cv, shareUrl, 312); } catch (e) { showToast(e.message, "err"); }
       }
       document.getElementById("btnCopyShareUrl").onclick = async () => {
         try { await navigator.clipboard.writeText(shareUrl); showToast("Đã sao chép liên kết chia sẻ!", "ok"); }
@@ -1071,21 +1098,23 @@
     if (!shared) return false;
     const root = document.getElementById("root");
     if (!root) return false;
+    const nvLine = shared.TenNV ? ` • NV phụ trách: <b>${esc(shared.TenNV)}</b>` : "";
+    const kmLine = shared.QuangDuong > 0 ? ` • Quãng đường: <b>${shared.QuangDuong.toFixed(2)} km</b>` : "";
     root.innerHTML = `
-      <div style="min-height:100vh;background:#F1F5F9;padding:24px 14px">
-        <div style="max-width:760px;margin:0 auto;background:#fff;border-radius:14px;border:1px solid #CBD5E1;overflow:hidden;box-shadow:0 12px 30px rgba(11,37,69,0.08)">
-          <div style="background:linear-gradient(135deg,#0B2545,#0284C7);color:#fff;padding:18px 22px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+      <div style="min-height:100vh;background:#F1F5F9;padding:18px 12px 90px">
+        <div style="max-width:780px;margin:0 auto;background:#fff;border-radius:14px;border:1px solid #CBD5E1;overflow:hidden;box-shadow:0 12px 30px rgba(11,37,69,0.08)">
+          <div style="background:linear-gradient(135deg,#0B2545,#0284C7);color:#fff;padding:18px 20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
             <div>
-              <div style="font-size:12px;opacity:0.85">LỊCH TRÌNH CHIA SẺ • DOKKAEBI TRAVEL NHA TRANG</div>
-              <h2 style="margin:2px 0 0;font-size:20px">${esc(shared.MaLT)} — ${esc(shared.HoTenKH)}</h2>
-              <div style="font-size:12.5px;margin-top:4px;opacity:0.9">Thời gian: ${esc(shared.NgayBD)} → ${esc(shared.NgayKT)} • ${shared.stops.length} điểm tham quan</div>
+              <div style="font-size:11.5px;opacity:0.85;letter-spacing:0.3px">LỊCH TRÌNH CHIA SẺ • DOKKAEBI TRAVEL NHA TRANG</div>
+              <h2 style="margin:3px 0 0;font-size:20px">${esc(shared.MaLT)} — ${esc(shared.HoTenKH)}</h2>
+              <div style="font-size:12.5px;margin-top:5px;opacity:0.95">Thời gian: ${esc(shared.NgayBD)} → ${esc(shared.NgayKT)} • ${shared.stops.length} điểm tham quan${nvLine}${kmLine}</div>
             </div>
-            <div style="display:flex;gap:8px">
-              <button class="btn btn-amber btn-sm" id="btnSharedIcs">Lưu vào Lịch (.ics)</button>
-              <button class="btn btn-teal btn-sm" id="btnSharedOpenApp">Mở phần mềm</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-amber btn-sm" id="btnSharedIcs">${ico("calendar", 13)} Lưu Lịch (.ics)</button>
+              <button class="btn btn-teal btn-sm" id="btnSharedOpenApp">${ico("compass", 13)} Mở phần mềm</button>
             </div>
           </div>
-          <div style="padding:18px 22px" id="sharedBody">Đang tải chi tiết điểm đến Nha Trang...</div>
+          <div style="padding:16px 18px" id="sharedBody">Đang tải chi tiết điểm đến &amp; dịch vụ Nha Trang...</div>
         </div>
       </div>`;
 
@@ -1095,37 +1124,70 @@
       bootApp();
     };
 
+    const fMoney = (v) => (typeof fmtMoney === "function" ? fmtMoney(v) : `${Number(v || 0).toLocaleString("vi-VN")} đ`);
+
     (async () => {
       try {
         const lu = await api("GET", "/api/lookups");
         state.lookups = lu;
         const ddMap = new Map((lu.diemDen || []).map((d) => [d.MaDDDV, d]));
+        const dvMap = new Map((lu.dvDiKem || []).map((p) => [p.MaDVDK, p]));
         let estTicketCost = 0;
-        const rowsHtml = shared.stops.map((s) => {
+        let estDvCost = 0;
+        let totalVisitMin = 0;
+
+        const cardsHtml = shared.stops.map((s) => {
           const dd = ddMap.get(s.MaDDDV) || {};
-          const sub = Number(dd.GiaVe || 0) * Number(s.SoLuongVeDDDV || 1);
-          estTicketCost += sub;
-          return `<tr>
-            <td><b>${s.ThuTu}</b></td>
-            <td>${esc(s.NgayThamQuan)}</td>
-            <td class="tabular">${esc(s.GioDen)}</td>
-            <td><b>${esc(dd.TenDDDV || s.MaDDDV)}</b></td>
-            <td>${esc(dd.TenXP || "")}</td>
-            <td class="tabular">${s.SoLuongVeDDDV} (${typeof fmtMoney === "function" ? fmtMoney(sub) : sub.toLocaleString("vi-VN") + " đ"})</td>
-          </tr>`;
+          const giaVe = Number(dd.GiaVe || 0);
+          const slVe = Number(s.SoLuongVeDDDV || 1);
+          const subVe = giaVe * slVe;
+          const tl = Number(dd.ThoiLuongThamQuan || 60);
+          totalVisitMin += tl;
+          estTicketCost += subVe;
+
+          let subDv = 0;
+          const dvItems = (s.dvDiKems || []).map((item) => {
+            const pv = dvMap.get(item.MaDVDK) || {};
+            const pCost = Number(pv.ChiPhi || 0);
+            const pQty = Number(item.SoLuongDVDK || 1);
+            const lineTotal = pCost * pQty;
+            subDv += lineTotal;
+            return `${esc(pv.TenDVDK || item.MaDVDK)} ×${pQty} (${fMoney(lineTotal)})`;
+          });
+          estDvCost += subDv;
+          const stopTotal = subVe + subDv;
+
+          return `
+            <div style="border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;background:#FFFFFF;box-shadow:0 2px 8px rgba(15,23,42,0.04)">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;border-radius:999px;background:#0B2545;color:#fff;font-weight:700;font-size:12px">${s.ThuTu}</span>
+                  <div>
+                    <div style="font-weight:700;font-size:14.5px;color:#0F172A">${esc(dd.TenDDDV || s.MaDDDV)}</div>
+                    <div style="font-size:12px;color:#475569;margin-top:2px">${esc(dd.TenXP || "TP. Nha Trang")} • Mở cửa ${esc(dd.GioMo || "06:00")}–${esc(dd.GioDong || "22:00")} • ${tl} phút</div>
+                  </div>
+                </div>
+                <div style="text-align:right">
+                  <div style="font-weight:700;font-size:13px;color:#0284C7">${esc(s.GioDen)} • ${esc(s.NgayThamQuan)}</div>
+                  <div style="font-weight:700;font-size:13px;color:#0B2545;margin-top:2px">${fMoney(stopTotal)}</div>
+                </div>
+              </div>
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed #E2E8F0;display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:#334155">
+                <div>• <b>Vé tham quan</b>: ${slVe} vé × ${fMoney(giaVe)} = <b>${fMoney(subVe)}</b></div>
+                ${dvItems.length ? `<div>• <b>DV đi kèm</b>: ${dvItems.join(" | ")}</div>` : ""}
+              </div>
+            </div>`;
         }).join("");
-        const costFmt = typeof fmtMoney === "function" ? fmtMoney(estTicketCost) : estTicketCost.toLocaleString("vi-VN") + " đ";
+
+        const grandTotal = estTicketCost + estDvCost;
         document.getElementById("sharedBody").innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;background:#F0F9FF;border:1px solid #BAE6FD;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:13px">
-            <span>Tổng số chặng: <b>${shared.stops.length} điểm</b></span>
-            <span>Dự kiến tiền vé tham quan: <b style="color:#0B2545">${costFmt}</b></span>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;background:#F0F9FF;border:1px solid #BAE6FD;padding:12px;border-radius:12px;margin-bottom:14px;font-size:12.5px">
+            <div><span style="color:#475569">Số chặng &amp; TG:</span><br/><b>${shared.stops.length} điểm • ${totalVisitMin} phút</b></div>
+            <div><span style="color:#475569">Tiền vé:</span><br/><b style="color:#0F172A">${fMoney(estTicketCost)}</b></div>
+            <div><span style="color:#475569">DV đi kèm:</span><br/><b style="color:#0369A1">${fMoney(estDvCost)}</b></div>
+            <div><span style="color:#475569">Tổng chi phí:</span><br/><b style="color:#B91C1C;font-size:14px">${fMoney(grandTotal)}</b></div>
           </div>
-          <div style="overflow-x:auto">
-            <table class="data-table">
-              <thead><tr><th>#</th><th>Ngày</th><th>Giờ đến</th><th>Điểm đến dịch vụ</th><th>Xã/Phường</th><th>Vé &amp; Chi phí</th></tr></thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>`;
+          <div style="display:flex;flex-direction:column;gap:10px">${cardsHtml}</div>`;
       } catch {
         document.getElementById("sharedBody").innerHTML = `<div style="color:#475569">Danh sách mã điểm đến: ${shared.stops.map((x) => `${x.MaDDDV} (${x.GioDen})`).join(", ")}</div>`;
       }
