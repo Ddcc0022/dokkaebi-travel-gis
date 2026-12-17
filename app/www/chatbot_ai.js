@@ -1,29 +1,89 @@
 /* ============================================================================
-   DOKKAEBI TRAVEL — TRỢ LÝ AI HƯỚNG DẪN NGỮ CẢNH & ĐIỀU HƯỚNG NHANH
-   Hỗ trợ phân tích từ đồng nghĩa tiếng Việt (không dấu/viết tắt),
-   nhận biết ngữ cảnh màn hình & phân quyền 4 vai trò (QTV / NV / KH / Khách).
+   DOKKAEBI TRAVEL — TRỢ LÝ AI NGÔN NGỮ TỰ NHIÊN ĐA TẦNG (COMPOSITIONAL NLU)
+   Kiến trúc 4 tầng:
+     1. Chuẩn hóa từ viết tắt / Telex / bỏ dấu & tách Token + Bigram + Trigram
+     2. Ánh xạ từng từ sang Vai trò Ngữ nghĩa (ACTION × OBJECT × MODIFIER)
+     3. Ghép câu tổ hợp (Compositional Rules) + Khoan dung lỗi chính tả (Fuzzy/Cosine)
+     4. Tra cứu thực thể CSDL trực tiếp (27 ĐĐDV, 19 ĐVĐK, 11 Xã/Phường) & Phân quyền 4 vai trò
    ============================================================================ */
 (function () {
   const MAX_HISTORY = 30;
 
   function normVn(str) {
     let s = String(str || "").toLowerCase();
-    // Expand common Vietnamese shorthand BEFORE stripping diacritics
     s = s
-      .replace(/đky|đki|đk|dky|dki/g, " dang ky ")
+      .replace(/đky|đki|dky|dki|\bdk\b/g, " dang ky ")
       .replace(/\blt\b/g, " lich trinh ")
       .replace(/\bkh\b/g, " khach hang ")
       .replace(/\bnv\b/g, " nhan vien ")
       .replace(/\bqtv\b/g, " quan tri vien ")
       .replace(/đđdv|dddv/g, " diem den dich vu ")
       .replace(/dvdk|dv đi kèm|dv di kem/g, " dich vu di kem ")
+      .replace(/\bdv\b/g, " dich vu ")
       .replace(/\bxp\b/g, " xa phuong ")
       .replace(/\bmk\b/g, " mat khau ")
       .replace(/\btk\b/g, " tai khoan ")
       .replace(/\bxđ\b|\bxd\b/g, " xung dot ")
-      .replace(/\bsđt\b|\bsdt\b/g, " so dien thoai ");
+      .replace(/\bsđt\b|\bsdt\b/g, " so dien thoai ")
+      .replace(/\bbđ\b/g, " ban do ")
+      .replace(/\bđn\b/g, " dang nhap ")
+      .replace(/\bđx\b/g, " dang xuat ")
+      .replace(/\btđ\b/g, " toa do ")
+      .replace(/\bctlt\b/g, " chi tiet lich trinh ");
     s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
-    return s.replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
+    return s.replace(/[^a-z0-9\s.]+/g, " ").replace(/\.(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function normTight(str) {
+    return normVn(str).replace(/\./g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  const STOP_WORDS = new Set([
+    "cho", "minh", "toi", "em", "anh", "chi", "ban", "hoi", "la", "gi", "nao", "sao",
+    "de", "duoc", "khong", "ko", "k", "voi", "nha", "nhe", "a", "ah", "oi", "giup",
+    "muon", "can", "bay", "gio", "o", "dau", "cai", "nay", "kia", "do", "cac", "nhung",
+    "cua", "ve", "bang", "lam", "the", "cach", "huong", "dan", "thu", "xong", "roi", "va"
+  ]);
+
+  function tokenizeWords(normStr) {
+    const words = normTight(normStr).split(" ").filter(Boolean);
+    const contentWords = words.filter((w) => !STOP_WORDS.has(w));
+    const bigrams = [];
+    for (let i = 0; i < words.length - 1; i++) bigrams.push(`${words[i]} ${words[i + 1]}`);
+    const trigrams = [];
+    for (let i = 0; i < words.length - 2; i++) trigrams.push(`${words[i]} ${words[i + 1]} ${words[i + 2]}`);
+    return { words, contentWords, bigrams, trigrams };
+  }
+
+  // Fast bounded Levenshtein for single-word typo tolerance (<= 1 edit for len 4-6, <= 2 for len >= 7)
+  function editDist(a, b) {
+    if (a === b) return 0;
+    const m = a.length, n = b.length;
+    if (Math.abs(m - n) > 2) return 9;
+    const dp = Array.from({ length: m + 1 }, (_, i) => {
+      const row = new Int8Array(n + 1);
+      row[0] = i;
+      return row;
+    });
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        dp[i][j] = Math.min(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+        );
+      }
+    }
+    return dp[m][n];
+  }
+
+  function fuzzyWordMatch(token, targetWord) {
+    if (token === targetWord) return 1.0;
+    if (targetWord.length < 4 || token.length < 3) return 0;
+    const maxErr = targetWord.length >= 7 ? 2 : 1;
+    const d = editDist(token, targetWord);
+    return d <= maxErr ? (d === 1 ? 0.85 : 0.72) : 0;
   }
 
   function getRoleInfo() {
@@ -62,7 +122,6 @@
     try { fn(); } catch (e) { if (typeof showToast === "function") showToast(e?.message || "Không thể mở mục này.", "err"); }
   }
 
-  // Action registry (button ID -> handler) per AI reply
   let actionCounter = 0;
   const actionHandlers = new Map();
 
@@ -75,23 +134,188 @@
     });
   }
 
-  // Knowledge & Intent definitions with synonyms, regex phrases & role-aware handlers
+  // ============================================================================
+  // WORD-LEVEL SEMANTIC LEXICON (Ánh xạ từng từ/cụm -> Ý nghĩa & Chức năng)
+  // ============================================================================
+  const ACTION_CONCEPTS = [
+    {
+      code: "EXPORT_PRINT",
+      label: "Xuất tệp / In ấn",
+      terms: ["xuat file", "tai file", "tai lich", "luu file", "xuat pdf", "tai pdf", "luu pdf", "in phieu", "in bao cao", "xuat tep", "xuat", "in", "pdf", "file", "tep", "tai ve", "tai xuong", "download", "export", "print", "ket xuat"],
+      targets: { PRINT_PDF: 16, SHARE_QR_CAL: 6, STATS_REPORTS: 5, MAP_GIS: 4 }
+    },
+    {
+      code: "SHARE",
+      label: "Chia sẻ / Gửi liên kết",
+      terms: ["chia se", "share", "gui cho", "gui ban", "cho ban", "moi ban", "gui tour", "lien ket", "link", "qr", "ma qr", "qr code", "quet ma", "zalo", "gui lich"],
+      targets: { SHARE_QR_CAL: 22 }
+    },
+    {
+      code: "CALENDAR",
+      label: "Lưu lịch hẹn (.ICS)",
+      terms: ["ics", "calendar", "google calendar", "apple calendar", "lich hen", "nhac nho", "dong bo lich"],
+      targets: { SHARE_QR_CAL: 20 }
+    },
+    {
+      code: "CREATE",
+      label: "Tạo mới / Đăng ký",
+      terms: ["tao moi", "dang ky", "lap", "tao", "them", "len ke hoach", "dat tour", "di choi", "mo phieu", "mo form"],
+      targets: { ITIN_CREATE: 12, AUTH_ACCOUNT: 6, ADMIN_DEST_MANAGE: 5, ITIN_DVDK_BOOK: 4 }
+    },
+    {
+      code: "EDIT_DELETE",
+      label: "Xem / Sửa / Xóa",
+      terms: ["xoa", "huy", "bo", "sua", "chinh sua", "cap nhat", "thay doi", "quan ly", "danh sach", "mo lai"],
+      targets: { ITIN_MANAGE_VIEW: 11, ADMIN_DEST_MANAGE: 10, AUTH_ACCOUNT: 6, ADMIN_SYS_CAT: 6, CUSTOMER_TIER: 6 }
+    },
+    {
+      code: "OPTIMIZE",
+      label: "Tối ưu & Chọn đường đi",
+      terms: ["toi uu", "sap xep", "ngan nhat", "tu chon", "goi y", "lo trinh", "xep gio", "xep thu tu", "alns"],
+      targets: { ITIN_AUTOPICK_OPT: 16, MAP_GIS: 4 }
+    },
+    {
+      code: "BOOK_SERVICE",
+      label: "Đặt / Thuê dịch vụ",
+      terms: ["dat dich vu", "thue", "book", "ban cheo", "de xuat", "di kem", "them dich vu", "goi y dich vu"],
+      targets: { ITIN_DVDK_BOOK: 16 }
+    },
+    {
+      code: "CHECK_CONFLICT",
+      label: "Kiểm tra hợp lệ / Xung đột",
+      terms: ["kiem tra", "check", "ra soat", "xung dot", "trung gio", "vuot ngan sach", "hop le", "chot"],
+      targets: { ITIN_CONFLICT: 18 }
+    },
+    {
+      code: "INCIDENT",
+      label: "Báo sự cố / Đổi điểm",
+      terms: ["su co", "bao su co", "mua bao", "ket xe", "tre gio", "dong cua dot xuat", "doi diem", "thay the", "tai toi uu", "xu ly"],
+      targets: { ITIN_INCIDENT: 18 }
+    },
+    {
+      code: "WEATHER",
+      label: "Xem Thời tiết",
+      terms: ["thoi tiet", "du bao", "mua", "nang", "bien dong", "gio giat", "trong nha"],
+      targets: { SHARE_QR_CAL: 14, ITIN_INCIDENT: 6 }
+    },
+    {
+      code: "NAVIGATE_MAP",
+      label: "Xem Bản đồ / Dẫn đường GPS",
+      terms: ["ban do", "webgis", "gis", "map", "dan duong", "chi duong", "tim duong", "gps", "vi tri", "toa do", "vung dem", "ban kinh", "do khoang cach", "do dien tich", "ve tinh", "zoom", "phong to", "thu nho", "geojson", "kml"],
+      targets: { MAP_GIS: 16, MAP_PARTNERS_ADMIN: 6 }
+    },
+    {
+      code: "LOOKUP",
+      label: "Tra cứu / Tìm kiếm",
+      terms: ["tra cuu", "tim kiem", "tim", "kham pha", "xem gia", "gia ve", "gio mo", "gio dong", "bao nhieu tien", "may gio"],
+      targets: { LOOKUP_DEST: 14, MAP_GIS: 4 }
+    },
+    {
+      code: "UPGRADE_TIER",
+      label: "Gia hạn / Nâng hạng",
+      terms: ["nang hang", "gia han", "len hang", "doi goi", "hang the", "thanh vien", "kim cuong", "the vang"],
+      targets: { CUSTOMER_TIER: 18 }
+    },
+    {
+      code: "ANALYZE_STATS",
+      label: "Thống kê / Phân tích số liệu",
+      terms: ["thong ke", "doanh thu", "bieu do", "chi tieu", "tk01", "tk02", "tk03", "tk04", "tk05", "tk06", "csv", "diem nghen", "cao diem", "qua tai", "combo"],
+      targets: { STATS_REPORTS: 14, SMART_INSIGHTS_ADMIN: 12 }
+    },
+    {
+      code: "BACKUP_ADMIN",
+      label: "Sao lưu / Phân quyền hệ thống",
+      terms: ["sao luu", "phuc hoi", "backup", "restore", "phan quyen", "khoa tai khoan", "cap lai", "danh muc"],
+      targets: { ADMIN_SYS_CAT: 18, AUTH_ACCOUNT: 6 }
+    }
+  ];
+
+  const OBJECT_CONCEPTS = [
+    {
+      code: "OBJ_ITIN",
+      label: "Lịch trình / Tour",
+      terms: ["lich trinh", "tour", "chuyen di", "ke hoach", "chang"],
+      targets: { ITIN_CREATE: 6, ITIN_MANAGE_VIEW: 5, ITIN_AUTOPICK_OPT: 4, PRINT_PDF: 3, SHARE_QR_CAL: 3 }
+    },
+    {
+      code: "OBJ_COST_DOC",
+      label: "Phiếu / Dự toán / Chi phí",
+      terms: ["phieu", "du toan", "chi phi", "tong tien", "hoa don", "bao gia", "file", "pdf"],
+      targets: { PRINT_PDF: 12, ITIN_DVDK_BOOK: 6 }
+    },
+    {
+      code: "OBJ_SERVICE",
+      label: "Dịch vụ đi kèm",
+      terms: ["dich vu", "dich vu di kem", "thue xe", "xe may", "o to", "taxi", "cano", "tau", "huong dan vien", "hdv", "khach san", "resort", "spa", "tam bun", "dat ban", "doi tac"],
+      targets: { ITIN_DVDK_BOOK: 14, MAP_PARTNERS_ADMIN: 8 }
+    },
+    {
+      code: "OBJ_DEST",
+      label: "Điểm đến dịch vụ",
+      terms: ["diem den", "diem den dich vu", "dia diem", "diem tham quan", "gia ve", "gio mo cua", "gio dong cua"],
+      targets: { LOOKUP_DEST: 9, ADMIN_DEST_MANAGE: 8, MAP_GIS: 4 }
+    },
+    {
+      code: "OBJ_WARD",
+      label: "Xã / Phường Nha Trang",
+      terms: ["xa phuong", "ranh gioi", "phuong", "khu vuc"],
+      targets: { MAP_PARTNERS_ADMIN: 12, LOOKUP_DEST: 4 }
+    },
+    {
+      code: "OBJ_ACCOUNT",
+      label: "Tài khoản / Mật khẩu",
+      terms: ["tai khoan", "mat khau", "dang nhap", "dang xuat", "thoat", "nhan vien"],
+      targets: { AUTH_ACCOUNT: 14, ADMIN_SYS_CAT: 6 }
+    },
+    {
+      code: "OBJ_CUSTOMER",
+      label: "Hồ sơ Khách hàng",
+      terms: ["khach hang", "ho so", "thong tin ca nhan", "hang thanh vien", "cap nhat ho so"],
+      targets: { CUSTOMER_TIER: 12 }
+    }
+  ];
+
+  // ============================================================================
+  // COMPOSITIONAL RULES (Ghép Hành động + Đối tượng -> Quyết định chính xác)
+  // ============================================================================
+  const COMPOSITE_RULES = [
+    { name: "Xuất tệp / In Lịch trình → PDF & .ICS", actions: ["EXPORT_PRINT"], objects: ["OBJ_ITIN"], intent: "PRINT_PDF", secondary: "SHARE_QR_CAL", boost: 42 },
+    { name: "Xuất Dự toán / Phiếu → PDF", actions: ["EXPORT_PRINT"], objects: ["OBJ_COST_DOC"], intent: "PRINT_PDF", boost: 40 },
+    { name: "Xuất file Thống kê / Báo cáo", actions: ["EXPORT_PRINT"], objects: [], extraRe: /\b(thong ke|bao cao|csv|doanh thu)\b/, intent: "STATS_REPORTS", boost: 44 },
+    { name: "Xuất file / Tải ảnh Bản đồ GIS", actions: ["EXPORT_PRINT"], objects: [], extraRe: /\b(ban do|map|gis|geojson|kml)\b/, intent: "MAP_GIS", boost: 44 },
+    { name: "Chia sẻ / Gửi QR Lịch trình", actions: ["SHARE"], objects: ["OBJ_ITIN"], intent: "SHARE_QR_CAL", boost: 48 },
+    { name: "Chia sẻ QR / Lịch hẹn .ICS", actions: ["SHARE", "CALENDAR"], objects: [], intent: "SHARE_QR_CAL", boost: 38 },
+    { name: "Xóa / Chỉnh sửa / Xem danh sách Lịch trình", actions: ["EDIT_DELETE"], objects: ["OBJ_ITIN"], intent: "ITIN_MANAGE_VIEW", boost: 38 },
+    { name: "Tạo / Đăng ký Lịch trình mới", actions: ["CREATE"], objects: ["OBJ_ITIN"], intent: "ITIN_CREATE", boost: 32 },
+    { name: "Thêm / Sửa / Xóa Điểm đến dịch vụ", actions: ["CREATE", "EDIT_DELETE"], objects: ["OBJ_DEST"], intent: "ADMIN_DEST_MANAGE", boost: 34 },
+    { name: "Đặt / Thuê Dịch vụ đi kèm", actions: ["CREATE", "BOOK_SERVICE"], objects: ["OBJ_SERVICE"], intent: "ITIN_DVDK_BOOK", boost: 38 },
+    { name: "Xem Đối tác / Xã Phường trên Bản đồ", actions: ["NAVIGATE_MAP", "LOOKUP"], objects: ["OBJ_SERVICE", "OBJ_WARD"], extraRe: /\b(doi tac|xa phuong|ranh gioi|ban do)\b/, intent: "MAP_PARTNERS_ADMIN", boost: 38 },
+    { name: "Dẫn đường GPS / Bản đồ GIS", actions: ["NAVIGATE_MAP"], objects: ["OBJ_ITIN", "OBJ_DEST"], intent: "MAP_GIS", boost: 32 },
+    { name: "Tối ưu / Tự chọn Lịch trình", actions: ["OPTIMIZE"], objects: ["OBJ_ITIN"], intent: "ITIN_AUTOPICK_OPT", boost: 34 },
+    { name: "Kiểm tra Xung đột & Chốt Lịch trình", actions: ["CHECK_CONFLICT"], objects: ["OBJ_ITIN", "OBJ_COST_DOC"], intent: "ITIN_CONFLICT", boost: 38 },
+    { name: "Báo sự cố & Đổi điểm Lịch trình", actions: ["INCIDENT"], objects: ["OBJ_ITIN", "OBJ_DEST"], intent: "ITIN_INCIDENT", boost: 38 },
+    { name: "Đăng ký / Đổi mật khẩu Tài khoản", actions: ["CREATE", "EDIT_DELETE"], objects: ["OBJ_ACCOUNT"], intent: "AUTH_ACCOUNT", boost: 34 },
+    { name: "Nâng hạng / Cập nhật Hồ sơ Khách hàng", actions: ["UPGRADE_TIER", "EDIT_DELETE"], objects: ["OBJ_CUSTOMER"], intent: "CUSTOMER_TIER", boost: 34 },
+    { name: "Sao lưu / Phục hồi CSDL", actions: ["BACKUP_ADMIN"], objects: ["OBJ_ACCOUNT"], intent: "ADMIN_SYS_CAT", boost: 36 }
+  ];
+
+  // ============================================================================
+  // INTENT DEFINITIONS & ROLE-AWARE ACTION BUILDERS
+  // ============================================================================
   const INTENTS = [
     {
       id: "ITIN_CREATE",
       title: "Tạo / Đăng ký Lịch trình mới",
-      weight: 10,
       phrases: [
         "tao lich trinh", "dang ky lich trinh", "lap lich trinh", "them lich trinh",
         "tao tour", "dang ky tour", "lap tour", "len ke hoach", "ke hoach chuyen di",
-        "tao chuyen di", "dat tour", "muon di choi", "di nha trang", "dang ky chuyen di",
-        "them lt", "mo form lich trinh", "tao moi lich trinh", "len lich trinh"
+        "tao chuyen di", "dat tour", "muon di choi", "dang ky chuyen di", "them lt",
+        "mo form lich trinh", "tao moi lich trinh", "len lich trinh"
       ],
-      keywords: ["lich trinh", "tour", "chuyen di", "ke hoach", "tao moi", "dang ky"],
-      buildReply: ({ key, s, curView }) => {
+      buildReply: ({ key, s, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Chế độ hiện tại chưa đăng nhập tài khoản thành viên nên chưa thể lưu lịch trình cá nhân. Bạn chỉ cần đăng ký tài khoản mới hoặc đăng nhập (chỉ mất vài giây), hệ thống sẽ cấp mã khách hàng để bạn tự lập và lưu lịch trình ngay!",
+            text: `${trace}Chế độ hiện tại chưa đăng nhập tài khoản thành viên nên chưa thể lưu lịch trình cá nhân. Bạn chỉ cần đăng ký tài khoản mới hoặc đăng nhập (chỉ mất vài giây), hệ thống sẽ cấp mã khách hàng để bạn tự lập và lưu lịch trình ngay!`,
             actions: [
               { label: "Đăng ký tài khoản mới", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() },
               ...(key === "GUEST" ? [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }] : [])
@@ -101,13 +325,12 @@
         const preTarget = s.isKH && s.maKH ? `NEW:${s.maKH}` : "NEW:";
         const inItin = curView === "itineraries";
         return {
-          text: (inItin
-            ? "Bạn đang ở sẵn màn hình Lập & Tối ưu Lịch trình:\n"
-            : "Tôi hiểu bạn muốn **lập/đăng ký lịch trình mới**. Hướng dẫn thao tác nhanh:\n") +
-            "1. Bấm nút **+ Thêm LT** để mở phiếu trống (với Khách hàng, Mã LT sẽ tự sinh khi bấm Lưu).\n" +
+          text: trace +
+            (inItin ? "Bạn đang ở sẵn màn hình **Lập & Tối ưu Lịch trình**:\n" : "Hướng dẫn **lập/đăng ký lịch trình mới**:\n") +
+            "1. Bấm nút **+ Thêm LT** để mở phiếu trống (Khách hàng sẽ tự sinh Mã LT khi bấm Lưu).\n" +
             "2. Chọn **Ngày bắt đầu**, **Ngày kết thúc**.\n" +
-            "3. Chọn **1. Tự chọn điểm** hoặc thêm điểm bên dưới, rồi bấm **2. Tối ưu lịch trình**.\n" +
-            "4. Cuối cùng bấm **Lưu lịch trình** để lưu chính thức vào hệ thống.",
+            "3. Chọn **1. Tự chọn điểm** hoặc gõ câu mô tả AI bên trên rồi bấm **Tạo bằng AI**.\n" +
+            "4. Bấm **2. Tối ưu lịch trình** và cuối cùng bấm **Lưu lịch trình**.",
           actions: [
             {
               label: inItin ? "+ Mở form Thêm LT ngay" : "Mở form Lập lịch trình mới",
@@ -128,19 +351,43 @@
       }
     },
     {
+      id: "ITIN_MANAGE_VIEW",
+      title: "Xem, Sửa hoặc Xóa Lịch trình đã lập",
+      phrases: ["xem lich trinh", "sua lich trinh", "xoa lich trinh", "huy lich trinh", "danh sach lich trinh", "cap nhat lich trinh"],
+      buildReply: ({ key, curView, trace }) => {
+        if (key === "ANON" || key === "GUEST") {
+          return {
+            text: `${trace}Bạn cần đăng nhập để xem, chỉnh sửa hoặc xóa các lịch trình cá nhân đã lưu.`,
+            actions: [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
+          };
+        }
+        const inItin = curView === "itineraries";
+        return {
+          text: `${trace}Để **xem lại, chỉnh sửa hoặc xóa** một lịch trình:\n` +
+            "• Chọn mã lịch trình ở bảng **Danh sách lịch trình** bên trái (hoặc trên cùng ở bản mobile).\n" +
+            "• Để **sửa**: thêm/bớt chặng ở **Chi tiết điểm đến**, bấm **Tối ưu lịch trình** rồi bấm **Lưu lịch trình**.\n" +
+            "• Để **xóa**: bấm nút **Xóa LT** màu đỏ ở thanh công cụ.",
+          actions: inItin
+            ? [
+                { label: "Xóa lịch trình đang chọn", icon: "trash", cls: "btn-red", run: () => document.getElementById("ltXoa")?.click() },
+                { label: "Lưu thay đổi hiện tại", icon: "save", cls: "btn-primary", run: () => document.getElementById("ltLuu")?.click() }
+              ]
+            : [{ label: "Mở Danh sách Lịch trình", icon: "route", cls: "btn-primary", run: () => navigate("itineraries") }]
+        };
+      }
+    },
+    {
       id: "ITIN_AUTOPICK_OPT",
       title: "Tự chọn điểm & Tối ưu lộ trình",
-      weight: 10,
       phrases: [
         "tu chon diem", "goi y diem", "toi uu lich trinh", "toi uu lo trinh",
         "sap xep duong di", "xep gio", "duong di ngan nhat", "toi uu duong",
         "xep lich trinh", "goi y lich trinh", "chon dia diem tu dong"
       ],
-      keywords: ["toi uu", "sap xep", "tu chon", "goi y", "lo trinh", "ngan nhat"],
-      buildReply: ({ key, s, curView }) => {
+      buildReply: ({ key, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Tính năng **Tự chọn điểm & Tối ưu lộ trình** dành cho Khách hàng thành viên, Nhân viên hoặc Quản trị viên. Bạn có thể tham khảo trước danh sách 27 điểm đến hoặc đăng ký tài khoản để tối ưu chuyến đi.",
+            text: `${trace}Tính năng **Tự chọn điểm & Tối ưu lộ trình** dành cho Khách hàng thành viên, Nhân viên hoặc Quản trị viên. Bạn có thể tham khảo trước 27 điểm đến hoặc đăng ký tài khoản ngay.`,
             actions: [
               { label: "Tra cứu điểm đến Nha Trang", icon: "search", cls: "btn-blue", run: () => navigate("lookup") },
               { label: "Đăng ký tài khoản", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() }
@@ -149,9 +396,10 @@
         }
         const inItin = curView === "itineraries";
         return {
-          text: (inItin ? "Ngay trên form hiện tại, bạn dùng 2 nút theo thứ tự:\n" : "Để hệ thống tự xếp thứ tự tham quan ngắn nhất và khớp giờ mở/đóng cửa:\n") +
-            "• **1. Tự chọn điểm**: Tự động gợi ý các điểm nổi bật theo số ngày đi.\n" +
-            "• **2. Tối ưu lịch trình**: Tính đường đi ngắn nhất qua từng ngày, tự xếp giờ đến–đi hợp khung giờ mở cửa (nút này chỉ mô phỏng xem trước, bấm **Lưu lịch trình** mới ghi dữ liệu).",
+          text: trace +
+            (inItin ? "Ngay trên form hiện tại, bạn bấm 2 nút theo thứ tự:\n" : "Để hệ thống tự xếp thứ tự tham quan ngắn nhất bằng ALNS + Simulated Annealing:\n") +
+            "• **1. Tự chọn điểm**: Chọn các điểm nổi bật phù hợp số ngày đi & ngân sách.\n" +
+            "• **2. Tối ưu lịch trình**: Tối ưu quãng đường, giờ mở/đóng cửa & giờ ăn (chỉ mô phỏng xem trước, bấm **Lưu lịch trình** mới ghi CSDL).",
           actions: inItin
             ? [
                 { label: "1. Tự chọn điểm ngay", icon: "sparkles", cls: "btn-blue", run: () => { openMobileDetailIfNeeded(); setTimeout(() => document.getElementById("btnAutoPick")?.click(), 120); } },
@@ -165,17 +413,14 @@
     {
       id: "ITIN_DVDK_BOOK",
       title: "Đăng ký & Đề xuất Dịch vụ đi kèm",
-      weight: 10,
       phrases: [
         "dang ky dich vu", "dat dich vu", "dich vu di kem", "thue xe", "huong dan vien",
-        "tam bun", "chup anh", "dat nhieu dich vu", "ban cheo", "goi y dich vu",
-        "tong chi phi", "gia ve", "tien ve", "chi phi dich vu", "them dich vu"
+        "tam bun", "dat nhieu dich vu", "ban cheo", "goi y dich vu", "them dich vu"
       ],
-      keywords: ["dich vu", "thue xe", "hdv", "chi phi", "gia ve", "tien", "du toan"],
-      buildReply: ({ key, curView }) => {
+      buildReply: ({ key, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Để đặt dịch vụ đi kèm (thuê xe, hướng dẫn viên, ca-nô, spa...) vào lịch trình, bạn cần đăng nhập bằng tài khoản Khách hàng hoặc đăng ký mới. Trước đó bạn vẫn có thể xem bảng giá vé các điểm đến.",
+            text: `${trace}Để đặt dịch vụ đi kèm (thuê xe, hướng dẫn viên, ca-nô, spa...) vào lịch trình, bạn cần đăng nhập tài khoản Khách hàng hoặc đăng ký mới.`,
             actions: [
               { label: "Đăng ký tài khoản", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() },
               { label: "Xem giá vé điểm đến", icon: "search", cls: "btn-blue", run: () => navigate("lookup") }
@@ -184,8 +429,8 @@
         }
         const inItin = curView === "itineraries";
         return {
-          text: "Bạn có thể đặt **1 hoặc nhiều dịch vụ đi kèm** cho cùng một điểm tham quan, tổng chi phí (**Tiền vé + Tiền DV đi kèm**) sẽ tự động cộng dồn tức thì:\n" +
-            "• Tại form Lịch trình, mở tab **Đăng ký & Đề xuất DV đi kèm** (hoặc bấm nút **3. Đăng ký & Đề xuất DV đi kèm**).\n" +
+          text: `${trace}Bạn có thể đặt **1 hoặc nhiều dịch vụ đi kèm** cho cùng một điểm tham quan, tổng chi phí (**Tiền vé + Tiền DV đi kèm**) sẽ cập nhật tức thì:\n` +
+            "• Mở tab **Đăng ký & Đề xuất DV đi kèm** (hoặc bấm **3. Đăng ký & Đề xuất DV đi kèm**).\n" +
             "• Chọn chặng điểm đến, chọn dịch vụ cùng Xã/Phường, nhập số lượng rồi bấm **Thêm / Cập nhật DV**.",
           actions: inItin
             ? [
@@ -202,22 +447,17 @@
     {
       id: "ITIN_CONFLICT",
       title: "Kiểm tra xung đột & Chốt lịch trình",
-      weight: 9,
-      phrases: [
-        "kiem tra xung dot", "xung dot gio", "trung gio", "gio mo cua", "gio dong cua",
-        "vuot ngan sach", "chot lich trinh", "hop le", "check lich trinh"
-      ],
-      keywords: ["xung dot", "trung", "chot", "ngan sach"],
-      buildReply: ({ key, curView }) => {
+      phrases: ["kiem tra xung dot", "xung dot gio", "trung gio", "gio mo cua", "gio dong cua", "vuot ngan sach", "chot lich trinh", "hop le", "check lich trinh"],
+      buildReply: ({ key, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Chức năng kiểm tra xung đột giờ mở/đóng cửa và chốt lịch trình chỉ dùng cho tài khoản đã đăng nhập.",
+            text: `${trace}Chức năng kiểm tra xung đột giờ mở/đóng cửa và chốt lịch trình chỉ dùng cho tài khoản đã đăng nhập.`,
             actions: [{ label: "Đăng nhập hệ thống", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
           };
         }
         const inItin = curView === "itineraries";
         return {
-          text: "Công cụ **4. Kiểm tra XĐ** sẽ rà soát toàn bộ các chặng: kiểm tra ngày thuộc `[NgayBD, NgayKT]`, giờ đến nằm trong `[GioMo, GioDong]`, không trùng thứ tự chặng và cộng tổng chi phí dự kiến.",
+          text: `${trace}Công cụ **4. Kiểm tra XĐ** sẽ rà soát toàn bộ các chặng: kiểm tra ngày thuộc \`[NgayBD, NgayKT]\`, giờ đến nằm trong \`[GioMo, GioDong]\`, không trùng thứ tự chặng và kiểm tra tổng chi phí.`,
           actions: inItin
             ? [{ label: "4. Kiểm tra xung đột ngay", icon: "check", cls: "btn-blue", run: () => { openMobileDetailIfNeeded(); setTimeout(() => document.getElementById("btnConflicts")?.click(), 120); } }]
             : [{ label: "Mở màn hình Lập Lịch trình", icon: "route", cls: "btn-blue", run: () => navigate("itineraries") }]
@@ -227,21 +467,16 @@
     {
       id: "ITIN_INCIDENT",
       title: "Báo sự cố & Tái tối ưu lịch trình",
-      weight: 10,
-      phrases: [
-        "bao su co", "su co", "mua bao", "thoi tiet xau", "ket xe", "tre gio",
-        "dong cua dot xuat", "doi diem", "huy chang", "tai toi uu"
-      ],
-      keywords: ["su co", "mua", "bao", "ket xe", "doi diem", "huy"],
-      buildReply: ({ key, curView }) => {
+      phrases: ["bao su co", "su co", "mua bao", "thoi tiet xau", "ket xe", "tre gio", "dong cua dot xuat", "doi diem", "huy chang", "tai toi uu"],
+      buildReply: ({ key, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Tính năng **Báo sự cố & Tái tối ưu lộ trình** áp dụng cho lịch trình của thành viên/nhân viên.",
+            text: `${trace}Tính năng **Báo sự cố & Tái tối ưu lộ trình** áp dụng cho lịch trình của thành viên/nhân viên.`,
             actions: [{ label: "Đăng nhập để sử dụng", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
           };
         }
         return {
-          text: "Khi gặp thời tiết xấu, kẹt xe hoặc điểm tham quan đóng cửa, bạn bấm **5. Báo sự cố** để giữ nguyên chặng đã đi, đổi điểm thay thế (ưu tiên điểm trong nhà gần nhất nếu mưa bão) và tự động sắp xếp lại giờ & đường đi.",
+          text: `${trace}Khi gặp mưa bão, kẹt xe hoặc điểm tham quan đóng cửa đột xuất, hãy bấm **5. Báo sự cố** để giữ nguyên các chặng đã đi, đổi điểm thay thế gần nhất (ưu tiên trong nhà nếu mưa) và tái tối ưu lại lộ trình.`,
           actions: [
             { label: "Mở Báo sự cố & Tái tối ưu", icon: "alert", cls: "btn-red", run: () => (curView === "itineraries" && document.getElementById("btnIncident")) ? document.getElementById("btnIncident").click() : (typeof openIncidentLauncher === "function" && openIncidentLauncher()) }
           ]
@@ -250,43 +485,80 @@
     },
     {
       id: "PRINT_PDF",
-      title: "Xem, In & Xuất file PDF (Phiếu lịch trình / Dự toán / Thống kê)",
-      weight: 9,
-      phrases: ["in phieu", "xuat pdf", "tai file pdf", "luu pdf", "phieu lich trinh", "phieu du toan", "in bao cao", "in tour"],
-      keywords: ["in", "pdf", "phieu", "du toan"],
-      buildReply: ({ key }) => {
+      title: "Xuất file PDF / In Phiếu Lịch trình & Dự toán",
+      phrases: [
+        "xuat file lich trinh", "xuat file", "tai file lich trinh", "in lich trinh",
+        "in phieu", "xuat pdf", "tai file pdf", "luu pdf", "phieu lich trinh",
+        "phieu du toan", "in bao cao", "in tour", "xuat phieu", "tai phieu"
+      ],
+      buildReply: ({ key, curView, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Bạn cần đăng nhập tài khoản thành viên để xuất file PDF Phiếu Lịch trình cá nhân và Phiếu Dự toán chi phí (riêng bản đồ tổng quan vẫn xuất PDF trực tiếp trên màn hình Bản đồ GIS).",
+            text: `${trace}Bạn cần đăng nhập tài khoản thành viên để **xuất file PDF** Phiếu Lịch trình cá nhân và Phiếu Dự toán chi phí (riêng Bản đồ tổng quan vẫn xuất PDF trực tiếp không cần đăng nhập).`,
             actions: [
               { label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() },
               { label: "Mở Bản đồ để xuất PDF", icon: "map", cls: "btn-teal", run: () => navigate("map", "DD_ALL") }
             ]
           };
         }
+        const inItin = curView === "itineraries";
         return {
-          text: "Mọi mục in của bạn đều có nút **Tải file PDF** (xuất file `.pdf` A4 hoàn chỉnh có dấu tiếng Việt) và **In trực tiếp**! Hãy chọn mẫu bạn muốn mở:",
+          text: `${trace}Hệ thống hỗ trợ xuất file **PDF khổ A4 hoàn chỉnh** (đầy đủ tiếng Việt có dấu, nhiều trang) và xuất **tệp Lịch hẹn \`.ics\`** cho lịch trình:\n` +
+            (inItin
+              ? "• Bạn đang mở sẵn màn hình Lịch trình — bấm nút bên dưới để xuất **PDF Lịch trình đang chọn**, **Dự toán chi phí** hoặc tải **Lịch .ICS** ngay!"
+              : "• Chọn loại phiếu bạn muốn xuất thành tệp `.pdf` hoặc `.ics` bên dưới:"),
           actions: [
-            { label: "Xuất PDF Lịch trình", icon: "printer", cls: "btn-blue", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("itinerary") },
-            { label: "Xuất PDF Dự toán", icon: "printer", cls: "btn-primary", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") },
-            ...(key === "ADMIN" || key === "NV" ? [{ label: "Mở Thống kê xuất PDF", icon: "chart", cls: "btn-teal", run: () => navigate("stats") }] : [])
+            ...(inItin && document.getElementById("btnPrintLT")
+              ? [{ label: "Xuất PDF Lịch trình đang mở", icon: "printer", cls: "btn-teal", run: () => document.getElementById("btnPrintLT")?.click() }]
+              : []),
+            { label: "Chọn Lịch trình xuất PDF", icon: "printer", cls: "btn-blue", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("itinerary") },
+            { label: "Xuất PDF Dự toán chi phí", icon: "printer", cls: "btn-primary", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") },
+            ...(inItin && document.getElementById("btnExportIcsLT")
+              ? [{ label: "Xuất file Lịch (.ics)", icon: "calendar", cls: "btn-amber", run: () => document.getElementById("btnExportIcsLT")?.click() }]
+              : []),
+            ...(key === "ADMIN" || key === "NV" ? [{ label: "Thống kê xuất PDF/CSV", icon: "chart", cls: "btn-outline", run: () => navigate("stats") }] : [])
           ]
+        };
+      }
+    },
+    {
+      id: "SHARE_QR_CAL",
+      title: "Chia sẻ Lịch trình (Mã QR & Lịch hẹn .ICS & Thời tiết)",
+      phrases: [
+        "chia se lich trinh", "chia se tour", "chia se qr", "tao ma qr", "ma qr",
+        "qr code", "quet qr", "gui lich trinh", "xuat lich ics", "lich ics",
+        "google calendar", "xuat lich", "thoi tiet", "du bao thoi tiet"
+      ],
+      buildReply: ({ key, curView, trace }) => {
+        if (key === "ANON" || key === "GUEST") {
+          return {
+            text: `${trace}Hãy đăng nhập để dùng tính năng **Chia sẻ lịch trình bằng mã QR / Liên kết công khai**, **Lưu lịch hẹn .ICS** và **Cảnh báo Thời tiết Nha Trang**.`,
+            actions: [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
+          };
+        }
+        const inItin = curView === "itineraries";
+        return {
+          text: `${trace}Để **chia sẻ lịch trình** cho bạn bè / người thân xem trực tiếp trên điện thoại mà không cần đăng nhập:\n` +
+            "• Bấm **Chia sẻ QR**: Tạo mã **QR ISO/IEC 18004** sắc nét & đường link công khai HTTPS (`Vé + DV đi kèm + Quãng đường + Chi tiết từng chặng`).\n" +
+            "• Bấm **Lịch .ICS**: Tải tệp lịch hẹn mở bằng Google/Apple Calendar kèm nhắc trước 30 phút.\n" +
+            "• Có thể xem **Thời tiết Nha Trang** 5 ngày ngay trên phiếu để chủ động đổi điểm nếu mưa.",
+          actions: inItin
+            ? [
+                { label: "Mở Chia sẻ QR ngay", icon: "share", cls: "btn-teal", run: () => document.getElementById("btnShareQrLT")?.click() },
+                { label: "Lưu vào Lịch (.ics)", icon: "calendar", cls: "btn-amber", run: () => document.getElementById("btnExportIcsLT")?.click() }
+              ]
+            : [{ label: "Mở Lịch trình để Chia sẻ QR", icon: "share", cls: "btn-teal", run: () => navigate("itineraries") }]
         };
       }
     },
     {
       id: "MAP_PARTNERS_ADMIN",
       title: "Bản đồ Đối tác dịch vụ & 11 Xã/Phường",
-      weight: 10,
-      phrases: [
-        "ban do doi tac", "doi tac tren ban do", "xem doi tac dich vu",
-        "ban do xa phuong", "ranh gioi 11 xa phuong"
-      ],
-      keywords: ["doi tac", "xa phuong"],
-      buildReply: ({ key, s }) => {
+      phrases: ["ban do doi tac", "doi tac tren ban do", "xem doi tac dich vu", "ban do xa phuong", "ranh gioi 11 xa phuong"],
+      buildReply: ({ key, s, trace }) => {
         if (key === "ADMIN") {
           return {
-            text: "Với quyền **Quản trị viên**, bạn có thể bật chế độ riêng trên WebGIS OpenLayers để xem toàn bộ **Đối tác dịch vụ đi kèm** hoặc **Ranh giới 11 Xã/Phường TP. Nha Trang**.",
+            text: `${trace}Với quyền **Quản trị viên**, bạn có thể bật chế độ riêng trên WebGIS OpenLayers để xem toàn bộ **Đối tác dịch vụ đi kèm** hoặc **Ranh giới 11 Xã/Phường TP. Nha Trang**.`,
             actions: [
               { label: "Bản đồ Đối tác DV (QTV)", icon: "briefcase", cls: "btn-teal", run: () => navigate("map", "DV_ALL") },
               { label: "Bản đồ 11 Xã/Phường", icon: "polygon", cls: "btn-blue", run: () => navigate("map", "XP_ALL") }
@@ -295,12 +567,12 @@
         }
         if (key === "ANON") {
           return {
-            text: "Vui lòng chọn **Khách tham quan** hoặc **Đăng nhập** để mở Bản đồ Nha Trang.",
+            text: `${trace}Vui lòng chọn **Khách tham quan** hoặc **Đăng nhập** để mở Bản đồ Nha Trang.`,
             actions: [{ label: "Khách tham quan (xem ngay)", icon: "compass", cls: "btn-teal", run: () => document.getElementById("btnGuestLogin")?.click() }]
           };
         }
         return {
-          text: `Chế độ xem toàn bộ **Đối tác dịch vụ đi kèm** trên bản đồ dành riêng cho **Quản trị viên**. Ở vai trò **${getRoleInfo().label}**, bạn có thể xem Bản đồ Điểm đến Nha Trang hoặc các điểm trong lịch trình của bạn!`,
+          text: `${trace}Chế độ toàn bộ **Đối tác dịch vụ đi kèm** trên bản đồ dành riêng cho **Quản trị viên**. Ở vai trò **${getRoleInfo().label}**, bạn có thể xem Bản đồ Điểm đến Nha Trang hoặc các điểm trong lịch trình của mình:`,
           actions: [
             ...(s.isKH && s.maKH ? [{ label: "Bản đồ ĐĐDV của tôi", icon: "compass", cls: "btn-teal", run: () => navigate("map", "KH:" + s.maKH) }] : []),
             { label: "Mở Bản đồ Điểm đến Nha Trang", icon: "map", cls: "btn-blue", run: () => navigate("map", "DD_ALL") }
@@ -310,29 +582,26 @@
     },
     {
       id: "MAP_GIS",
-      title: "Mở Bản đồ GIS, GPS, Zoom & Tìm đường",
-      weight: 9,
+      title: "Mở Bản đồ WebGIS, Dẫn đường GPS & Xuất PDF/GeoJSON",
       phrases: [
         "ban do", "xem ban do", "mo map", "webgis", "chi duong", "tim duong",
         "huong dan lich trinh", "dan duong gps", "vi tri thiet bi", "tu vi tri hien tai",
         "vung dem", "ban kinh", "do khoang cach", "do dien tich", "ve tinh",
         "gps", "vi tri cua toi", "phong to", "thu nho", "zoom", "xuat geojson", "ban do cua toi"
       ],
-      keywords: ["ban do", "map", "gis", "duong", "gps", "zoom", "ve tinh", "vung dem", "geojson", "dan duong"],
-      buildReply: ({ key, s, curView }) => {
+      buildReply: ({ key, s, curView, trace }) => {
         if (key === "ANON") {
           return {
-            text: "Hãy bấm nút **Khách tham quan** ở màn hình đăng nhập để mở ngay Bản đồ GIS TP. Nha Trang và dẫn đường từ vị trí thiết bị mà không cần tạo tài khoản!",
+            text: `${trace}Hãy bấm nút **Khách tham quan** ở màn hình đăng nhập để mở ngay Bản đồ GIS TP. Nha Trang và dẫn đường từ vị trí thiết bị mà không cần tạo tài khoản!`,
             actions: [{ label: "Vào xem Bản đồ ngay", icon: "compass", cls: "btn-teal", run: () => document.getElementById("btnGuestLogin")?.click() }]
           };
         }
         const inMap = curView === "map";
         return {
-          text: (inMap
-            ? "Bạn đang ở trên **Bản đồ WebGIS Nha Trang**:\n"
-            : "Tôi sẽ đưa bạn tới **Bản đồ WebGIS OpenLayers TP. Nha Trang**:\n") +
-            "• Bấm **Dẫn đường GPS** (hoặc mở tab **Chỉ dẫn**) để định vị vị trí thiết bị và chỉ đường tới từng ĐĐDV trong lịch trình kèm khoảng cách, thời gian & tên tuyến đường.\n" +
-            "• Dùng **2 ngón tay** chụm/tách hoặc nút **+ / −** để zoom tự do, và bấm **Xuất PDF** để tải bản đồ thành tệp `.pdf`.",
+          text: trace +
+            (inMap ? "Bạn đang ở trên **Bản đồ WebGIS Nha Trang**:\n" : "Truy cập **Bản đồ WebGIS OpenLayers TP. Nha Trang**:\n") +
+            "• Bấm **Dẫn đường GPS** để định vị thiết bị và chỉ đường tới từng ĐĐDV kèm khoảng cách, thời gian & tên đường.\n" +
+            "• Dùng 2 ngón tay chụm/tách hoặc `+ / −` để zoom tự do, bấm **Xuất PDF** / **Xuất PNG** / **GeoJSON** ngay trong thanh công cụ.",
           actions: inMap
             ? [
                 { label: "Dẫn đường GPS → ĐĐDV", icon: "route", cls: "btn-amber", run: () => document.getElementById("olBtnGuideGps")?.click() },
@@ -349,21 +618,16 @@
     {
       id: "LOOKUP_DEST",
       title: "Tra cứu Điểm đến, Giá vé & Giờ mở cửa",
-      weight: 9,
-      phrases: [
-        "tra cuu", "tim diem den", "diem tham quan", "dia diem", "kham pha",
-        "thap ba", "hon chong", "cho dam", "nha tho", "tam bun", "hai san", "an uong", "gia ve"
-      ],
-      keywords: ["tra cuu", "tim kiem", "diem den", "dia diem", "tham quan", "kham pha"],
-      buildReply: ({ key }) => {
+      phrases: ["tra cuu", "tim diem den", "diem tham quan", "dia diem", "kham pha", "gia ve"],
+      buildReply: ({ key, trace }) => {
         if (key === "ANON") {
           return {
-            text: "Chọn **Khách tham quan** để xem miễn phí toàn bộ 27+ điểm tham quan Nha Trang, giờ mở cửa và giá vé.",
+            text: `${trace}Chọn **Khách tham quan** để xem miễn phí toàn bộ 27 điểm tham quan Nha Trang, giờ mở cửa và giá vé.`,
             actions: [{ label: "Khám phá ngay", icon: "search", cls: "btn-teal", run: () => document.getElementById("btnGuestLogin")?.click() }]
           };
         }
         return {
-          text: "Tại màn hình **Tra cứu Điểm đến**, bạn có thể lọc nhanh theo tên, loại hình du lịch (di tích, biển đảo, ẩm thực, giải trí, tắm bùn...), khu vực Xã/Phường, khung giờ mở cửa và xem ngay vị trí trên bản đồ.",
+          text: `${trace}Tại màn hình **Tra cứu Điểm đến**, bạn có thể lọc nhanh theo tên, loại hình du lịch, khu vực Xã/Phường, khung giờ mở cửa và xem ngay vị trí trên bản đồ.`,
           actions: [
             { label: "Mở Tra cứu Điểm đến", icon: "search", cls: "btn-blue", run: () => navigate("lookup") },
             ...(key === "ADMIN" || key === "NV" ? [{ label: "Quản lý / Sửa Điểm đến", icon: "pin", cls: "btn-outline", run: () => navigate("destinations") }] : [])
@@ -374,18 +638,16 @@
     {
       id: "ADMIN_DEST_MANAGE",
       title: "Thêm, Sửa, Xóa Điểm đến dịch vụ",
-      weight: 10,
       phrases: ["them diem den", "sua diem den", "xoa diem den", "cap nhat toa do", "quan ly diem den", "doi gia ve"],
-      keywords: ["them diem", "sua diem", "xoa diem", "toa do", "quan ly diem"],
-      buildReply: ({ key }) => {
+      buildReply: ({ key, trace }) => {
         if (key === "ADMIN" || key === "NV") {
           return {
-            text: "Với quyền **" + getRoleInfo().label + "**, bạn vào mục **Quản lý Điểm đến** để thêm địa điểm mới, chỉnh sửa giá vé (`GiaVe ≥ 0`), giờ mở–đóng cửa hoặc bấm chọn lại tọa độ trực tiếp trên bản đồ OpenLayers.",
+            text: `${trace}Với quyền **${getRoleInfo().label}**, bạn vào mục **Quản lý Điểm đến** để thêm địa điểm mới, chỉnh sửa giá vé (\`GiaVe >= 0\`), giờ mở–đóng cửa hoặc chọn tọa độ trực tiếp trên bản đồ OpenLayers.`,
             actions: [{ label: "Mở Quản lý Điểm đến", icon: "pin", cls: "btn-primary", run: () => navigate("destinations") }]
           };
         }
         return {
-          text: "Chức năng thêm/sửa dữ liệu điểm đến chỉ dành cho **Nhân viên** hoặc **Quản trị viên**. Bạn có thể xem chi tiết giờ mở cửa và giá vé tại mục **Tra cứu Điểm đến**.",
+          text: `${trace}Chức năng thêm/sửa dữ liệu điểm đến chỉ dành cho **Nhân viên** hoặc **Quản trị viên**. Bạn có thể xem chi tiết giờ mở cửa và giá vé tại mục **Tra cứu Điểm đến**.`,
           actions: [{ label: "Mở Tra cứu Điểm đến", icon: "search", cls: "btn-blue", run: () => navigate(key === "ANON" ? "login" : "lookup") }]
         };
       }
@@ -393,22 +655,17 @@
     {
       id: "CUSTOMER_TIER",
       title: "Hồ sơ Khách hàng & Nâng hạng thành viên",
-      weight: 9,
-      phrases: [
-        "nang hang", "gia han the", "hang thanh vien", "doi goi", "the vang", "kim cuong",
-        "ho so ca nhan", "thong tin ca nhan", "quan ly khach hang", "ho so khach hang"
-      ],
-      keywords: ["nang hang", "gia han", "thanh vien", "ho so", "khach hang"],
-      buildReply: ({ key, s }) => {
+      phrases: ["nang hang", "gia han the", "hang thanh vien", "doi goi", "the vang", "kim cuong", "ho so ca nhan", "thong tin ca nhan", "quan ly khach hang", "ho so khach hang"],
+      buildReply: ({ key, s, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Hãy đăng ký tài khoản để nhận mã Khách hàng cá nhân và hạng thành viên khởi đầu (Phổ thông), từ đó có thể nâng hạng lên Bạc, Vàng, Kim cương.",
+            text: `${trace}Hãy đăng ký tài khoản để nhận mã Khách hàng cá nhân và hạng thành viên khởi đầu, từ đó nâng hạng lên Bạc, Vàng, Kim cương.`,
             actions: [{ label: "Đăng ký thành viên mới", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() }]
           };
         }
         if (key === "KH") {
           return {
-            text: "Bạn có thể xem/chỉnh sửa thông tin liên hệ trong **Hồ sơ cá nhân** hoặc nâng hạng thẻ thành viên (`Thường → Bạc → Vàng → Kim cương`).",
+            text: `${trace}Bạn có thể xem/chỉnh sửa thông tin liên hệ trong **Hồ sơ cá nhân** hoặc nâng hạng thẻ thành viên (\`Thường → Bạc → Vàng → Kim cương\`).`,
             actions: [
               { label: "Mở Hồ sơ cá nhân", icon: "user", cls: "btn-blue", run: () => navigate("customers") },
               { label: "Nâng hạng thành viên", icon: "award", cls: "btn-accent", run: () => typeof openExtendMembershipModal === "function" && openExtendMembershipModal(s.maKH) }
@@ -416,7 +673,7 @@
           };
         }
         return {
-          text: "Bạn có thể tra cứu, thêm mới hoặc nâng hạng thành viên cho khách hàng tại mục **Hồ sơ Khách hàng**.",
+          text: `${trace}Bạn có thể tra cứu, thêm mới hoặc nâng hạng thành viên cho khách hàng tại mục **Hồ sơ Khách hàng**.`,
           actions: [{ label: "Mở Quản lý Khách hàng", icon: "users", cls: "btn-primary", run: () => navigate("customers") }]
         };
       }
@@ -424,16 +681,11 @@
     {
       id: "AUTH_ACCOUNT",
       title: "Đăng ký, Đăng nhập & Đổi mật khẩu",
-      weight: 9,
-      phrases: [
-        "dang ky tai khoan", "tao tai khoan", "dang nhap", "doi mat khau", "quen mat khau",
-        "mat khau", "tai khoan cua toi", "dang xuat", "thoat tai khoan"
-      ],
-      keywords: ["tai khoan", "mat khau", "dang nhap", "dang ky", "dang xuat"],
-      buildReply: ({ key }) => {
+      phrases: ["dang ky tai khoan", "tao tai khoan", "dang nhap", "doi mat khau", "quen mat khau", "mat khau", "tai khoan cua toi", "dang xuat", "thoat tai khoan"],
+      buildReply: ({ key, trace }) => {
         if (key === "ANON" || key === "GUEST") {
           return {
-            text: "Bạn có thể bấm **Đăng ký tài khoản** để tạo tài khoản Khách hàng mới (mật khẩu được mã hóa an toàn SHA-256), hoặc dùng **Tên đăng nhập / SĐT / Gmail** kèm mật khẩu để đăng nhập.",
+            text: `${trace}Bạn có thể bấm **Đăng ký tài khoản** để tạo tài khoản Khách hàng mới (băm SHA-256), hoặc dùng **Tên đăng nhập / SĐT / Gmail** + mật khẩu để đăng nhập.`,
             actions: [
               { label: "Đăng ký tài khoản mới", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() },
               ...(key === "GUEST" ? [{ label: "Về màn hình Đăng nhập", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }] : [])
@@ -441,8 +693,8 @@
           };
         }
         return {
-          text: "Bạn có thể tự đổi mật khẩu bất kỳ lúc nào (xác nhận đúng mật khẩu cũ và mật khẩu mới từ 4 ký tự trở lên)." +
-            (key === "ADMIN" ? " Với vai trò **Quản trị viên**, bạn cũng có thể cấp/khóa tài khoản hoặc đặt lại mật khẩu cho Nhân viên và Khách hàng." : ""),
+          text: `${trace}Bạn có thể tự đổi mật khẩu bất kỳ lúc nào (tối thiểu 6 ký tự trên đăng ký mới / 4 ký tự khi đổi mật khẩu).` +
+            (key === "ADMIN" ? " Với vai trò **Quản trị viên**, bạn cũng quản lý tài khoản & phân quyền Nhân viên/Khách hàng." : ""),
           actions: [
             { label: "Đổi mật khẩu ngay", icon: "key", cls: "btn-blue", run: () => typeof openChangePasswordModal === "function" && openChangePasswordModal() },
             ...(key === "ADMIN" ? [{ label: "Quản trị Tài khoản & Phân quyền", icon: "shield", cls: "btn-primary", run: () => navigate("accounts") }] : [])
@@ -453,16 +705,11 @@
     {
       id: "ADMIN_SYS_CAT",
       title: "Danh mục nền tảng, Phân quyền & Sao lưu CSDL",
-      weight: 10,
-      phrases: [
-        "danh muc", "7 danh muc", "loai diem den", "loai dich vu", "quan ly nhan vien",
-        "phan quyen", "sao luu", "phuc hoi", "backup", "restore", "tao nhan vien"
-      ],
-      keywords: ["danh muc", "phan quyen", "sao luu", "backup", "phuc hoi", "nhan vien"],
-      buildReply: ({ key }) => {
+      phrases: ["danh muc", "7 danh muc", "loai diem den", "loai dich vu", "quan ly nhan vien", "phan quyen", "sao luu", "phuc hoi", "backup", "restore", "tao nhan vien"],
+      buildReply: ({ key, trace }) => {
         if (key === "ADMIN") {
           return {
-            text: "Với quyền **Quản trị viên**, bạn toàn quyền quản trị 7 danh mục nền tảng, phân quyền tài khoản nhân viên/khách và sao lưu – phục hồi dữ liệu hệ thống.",
+            text: `${trace}Với quyền **Quản trị viên**, bạn toàn quyền quản trị 7 danh mục nền tảng, phân quyền tài khoản nhân viên/khách và sao lưu – phục hồi dữ liệu hệ thống.`,
             actions: [
               { label: "Quản trị Tài khoản & NV", icon: "shield", cls: "btn-primary", run: () => navigate("accounts") },
               { label: "Sao lưu & Phục hồi", icon: "database", cls: "btn-teal", run: () => navigate("backup") },
@@ -471,7 +718,7 @@
           };
         }
         return {
-          text: `Các chức năng quản trị danh mục nền tảng, phân quyền nhân sự và sao lưu CSDL chỉ dành riêng cho **Quản trị viên**. Ở quyền **${getRoleInfo().label}**, bạn có thể thao tác nghiệp vụ du lịch & bản đồ GIS.`,
+          text: `${trace}Các chức năng quản trị danh mục nền tảng, phân quyền nhân sự và sao lưu CSDL chỉ dành riêng cho **Quản trị viên**. Ở quyền **${getRoleInfo().label}**, bạn thao tác nghiệp vụ du lịch & bản đồ GIS:`,
           actions: key === "NV"
             ? [
                 { label: "Mở Lập & Tối ưu LT", icon: "route", cls: "btn-primary", run: () => navigate("itineraries") },
@@ -486,67 +733,38 @@
     {
       id: "STATS_REPORTS",
       title: "Trung tâm Báo cáo & Thống kê (TK01–TK06)",
-      weight: 9,
-      phrases: ["thong ke", "bao cao", "doanh thu", "bieu do", "tk01", "tk02", "tk06", "xuat csv"],
-      keywords: ["thong ke", "bao cao", "doanh thu", "bieu do", "csv"],
-      buildReply: ({ key }) => {
+      phrases: ["thong ke", "bao cao", "doanh thu", "bieu do", "tk01", "tk02", "tk06", "xuat csv", "xuat bao cao"],
+      buildReply: ({ key, trace }) => {
         if (key === "ADMIN" || key === "NV") {
           return {
-            text: "**Trung tâm Thống kê** tổng hợp 6 chỉ tiêu động (`TK01–TK06`), vẽ biểu đồ trực quan và hỗ trợ xuất tệp CSV/in báo cáo.",
+            text: `${trace}**Trung tâm Thống kê** tổng hợp 6 chỉ tiêu động (\`TK01–TK06\`), vẽ biểu đồ trực quan và hỗ trợ xuất tệp CSV / PDF báo cáo.`,
             actions: [{ label: "Mở Trung tâm Thống kê", icon: "chart", cls: "btn-primary", run: () => navigate("stats") }]
           };
         }
         return {
-          text: "Báo cáo tổng hợp doanh thu toàn công ty dành riêng cho **Nhân viên** và **Quản trị viên**. Bạn có thể xem tổng chi phí và số liệu chuyến đi cá nhân ngay trong mục Lịch trình hoặc Bàn làm việc.",
+          text: `${trace}Báo cáo tổng hợp doanh thu toàn công ty dành riêng cho **Nhân viên** và **Quản trị viên**. Bạn có thể xem tổng chi phí và xuất PDF chuyến đi cá nhân ngay trong mục Lịch trình.`,
           actions: key === "KH"
-            ? [{ label: "Xem Lịch trình của tôi", icon: "route", cls: "btn-teal", run: () => navigate("itineraries") }]
-            : [{ label: "Mở Bản đồ Nha Trang", icon: "map", cls: "btn-blue", run: () => document.getElementById("btnGuestLogin")?.click() }]
-        };
-      }
-    },
-    {
-      id: "SHARE_QR_CAL",
-      title: "Chia sẻ mã QR, Lịch .ICS & Dự báo Thời tiết",
-      weight: 9,
-      phrases: ["chia se qr", "ma qr", "qr code", "lich ics", "google calendar", "xuat lich", "thoi tiet", "du bao thoi tiet"],
-      keywords: ["qr", "chia se", "ics", "calendar", "thoi tiet"],
-      buildReply: ({ key, curView }) => {
-        if (key === "ANON" || key === "GUEST") {
-          return {
-            text: "Hãy đăng nhập để dùng tính năng **Chia sẻ mã QR 1 chạm**, **Lưu lịch hẹn .ICS** và **Cảnh báo Thời tiết Nha Trang** ngay trên Lịch trình cá nhân.",
-            actions: [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
-          };
-        }
-        const inItin = curView === "itineraries";
-        return {
-          text: "Trong màn hình Lịch trình, bạn có thể:\n" +
-            "• Bấm **Chia sẻ QR** để tạo mã QR ISO/IEC 18004 (bạn bè quét xem lịch trình ngay không cần đăng nhập).\n" +
-            "• Bấm **Lịch .ICS** để đưa toàn bộ giờ tham quan kèm nhắc nhở trước 30 phút vào Google/Apple Calendar.\n" +
-            "• Kiểm tra dải **Thời tiết Nha Trang** để đổi điểm biển ngoài trời nếu dự báo có mưa.",
-          actions: inItin
             ? [
-                { label: "Mở Chia sẻ QR ngay", icon: "share", cls: "btn-teal", run: () => document.getElementById("btnShareQrLT")?.click() },
-                { label: "Lưu vào Lịch .ICS", icon: "calendar", cls: "btn-amber", run: () => document.getElementById("btnExportIcsLT")?.click() }
+                { label: "Xem Lịch trình của tôi", icon: "route", cls: "btn-teal", run: () => navigate("itineraries") },
+                { label: "Xuất PDF Dự toán cá nhân", icon: "printer", cls: "btn-outline", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") }
               ]
-            : [{ label: "Mở màn hình Lịch trình", icon: "route", cls: "btn-blue", run: () => navigate("itineraries") }]
+            : [{ label: "Mở Bản đồ Nha Trang", icon: "map", cls: "btn-blue", run: () => document.getElementById("btnGuestLogin")?.click() }]
         };
       }
     },
     {
       id: "SMART_INSIGHTS_ADMIN",
       title: "Phân tích Điểm nghẽn Giờ cao điểm & Gợi ý Combo",
-      weight: 9,
       phrases: ["diem nghen", "gio cao diem", "qua tai", "combo dich vu", "phan tich thong minh"],
-      keywords: ["nghen", "cao diem", "qua tai", "combo"],
-      buildReply: ({ key }) => {
+      buildReply: ({ key, trace }) => {
         if (key === "ADMIN" || key === "NV") {
           return {
-            text: "Hệ thống tự động quét khung giờ trùng lặp trên toàn bộ lịch trình để phát hiện **điểm nghẽn giờ cao điểm** và gợi ý **combo dịch vụ đi kèm** phù hợp theo hạng khách hàng ngay trên Bàn làm việc trung tâm.",
+            text: `${trace}Hệ thống tự động quét khung giờ trùng lặp trên toàn bộ lịch trình để phát hiện **điểm nghẽn giờ cao điểm** và gợi ý **combo dịch vụ đi kèm** theo hạng khách hàng ngay trên Bàn làm việc trung tâm.`,
             actions: [{ label: "Xem Phân tích Thông minh", icon: "sparkles", cls: "btn-teal", run: () => navigate("dashboard") }]
           };
         }
         return {
-          text: "Gợi ý combo tiết kiệm được cá nhân hóa trực tiếp trong tab **Đăng ký & Đề xuất DV đi kèm** khi bạn lập lịch trình.",
+          text: `${trace}Gợi ý combo tiết kiệm được cá nhân hóa trực tiếp trong tab **Đăng ký & Đề xuất DV đi kèm** khi bạn lập lịch trình.`,
           actions: key === "KH"
             ? [{ label: "Mở Lịch trình của tôi", icon: "route", cls: "btn-teal", run: () => navigate("itineraries") }]
             : [{ label: "Đăng nhập để xem", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
@@ -555,15 +773,64 @@
     }
   ];
 
+  // ============================================================================
+  // LIVE DB ENTITY Q&A (Hỏi trực tiếp về ĐĐDV / ĐVĐK / Xã/Phường tại Nha Trang)
+  // ============================================================================
+  function tryLiveEntityQuestion(norm, key, trace) {
+    const lu = (typeof state !== "undefined" && state.lookups) ? state.lookups : null;
+    if (!lu) return null;
+    const isInfoQuestion = /\b(gia|tien|may gio|mo cua|dong cua|bao nhieu|o dau|xa nao|phuong nao|thong tin|thoi luong|mat bao lau|review|chi tiet)\b/.test(norm);
+    if (!isInfoQuestion) return null;
+
+    const money = (v) => (typeof fmtMoney === "function" ? fmtMoney(v) : `${Number(v || 0).toLocaleString("vi-VN")} đ`);
+
+    // Match 27 destinations dynamically from loaded DB
+    for (const d of (lu.diemDen || [])) {
+      const dn = normTight(d.TenDDDV || "").replace(/\([^)]*\)/g, "").trim();
+      const words = dn.split(" ").filter((w) => w.length >= 2);
+      const shortKey = words.slice(0, 2).join(" ");
+      if ((dn.length >= 5 && norm.includes(dn)) || (words.length >= 2 && shortKey.length >= 5 && norm.includes(shortKey))) {
+        const actions = [{ label: `Tìm "${d.TenDDDV}" trên Tra cứu`, icon: "search", cls: "btn-blue", run: () => navigate("lookup") }];
+        if (key !== "ANON") actions.unshift({ label: "Mở trên Bản đồ GIS", icon: "map", cls: "btn-teal", run: () => navigate("map", "DD_ALL") });
+        return {
+          text: `${trace}Thông tin thực tế từ CSDL cho **${d.TenDDDV}** (\`${d.MaDDDV}\`):\n` +
+            `• **Loại hình**: ${d.TenLoaiDDDV || d.MaLoaiDDDV} • **Khu vực**: ${d.TenXP || "TP. Nha Trang"}\n` +
+            `• **Giờ mở – đóng cửa**: ${d.GioMo || "06:00"} – ${d.GioDong || "22:00"} (TG tham quan: ${d.ThoiLuongThamQuan || 60} phút)\n` +
+            `• **Giá vé tham quan**: **${Number(d.GiaVe || 0) > 0 ? money(d.GiaVe) : "Miễn phí (0 đ)"}**`,
+          actions
+        };
+      }
+    }
+
+    // Match 19 partner services dynamically
+    for (const p of (lu.dvDiKem || [])) {
+      const pn = normTight(p.TenDVDK || "");
+      if (pn.length >= 5 && norm.includes(pn)) {
+        return {
+          text: `${trace}Thông tin dịch vụ đi kèm **${p.TenDVDK}** (\`${p.MaDVDK}\`):\n` +
+            `• **Nhóm dịch vụ**: ${p.TenLoaiDVDK || p.MaLoaiDVDK} • **Địa bàn**: ${p.TenXP || "TP. Nha Trang"}\n` +
+            `• **Đơn giá tham khảo**: **${money(p.ChiPhi || 0)}**`,
+          actions: key !== "ANON" && key !== "GUEST"
+            ? [{ label: "Đặt DV này vào Lịch trình", icon: "briefcase", cls: "btn-teal", run: () => navigate("itineraries") }]
+            : [{ label: "Đăng ký để đặt dịch vụ", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() }]
+        };
+      }
+    }
+    return null;
+  }
+
+  // ============================================================================
+  // TOKEN-LEVEL COMPOSITIONAL NLU ANALYZER
+  // ============================================================================
   function analyzeUserQuery(rawText) {
-    const norm = normVn(rawText);
+    const norm = normTight(rawText);
     const { key, label, s } = getRoleInfo();
     const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
 
     if (!norm) return buildGreeting(key, label, s, curView);
 
-    // Smart Prompt-to-Itinerary check when user specifies budget / preferences / dates / places
-    const normMoney = norm.replace(/(\d)\s*,\s*(\d)/g, "$1.$2");
+    // 1. Check multi-slot Prompt-to-Itinerary ("2 ngay 2 nguoi ngan sach 1,5tr den 2tr...")
+    const normMoney = normVn(rawText).replace(/(\d)\s*,\s*(\d)/g, "$1.$2");
     const hasTripIntent = /(lich trinh|tour|chuyen di|ke hoach|tao|lap|dang ky)/.test(norm);
     const slotCueCount = [
       /\b(\d+\s*(ngay|n\b|hom)|cuoi tuan|hom nay|ngay mai|nua ngay|buoi (sang|chieu|toi))\b/.test(norm),
@@ -574,7 +841,9 @@
       /\b(khong|tranh|bo qua|ngai)\s+\w+/.test(norm)
     ].filter(Boolean).length;
 
-    if ((hasTripIntent && slotCueCount >= 1) || slotCueCount >= 2) {
+    // Only enter Prompt-to-Itinerary when NOT explicitly asking an utility action (export PDF/share QR/check/delete)
+    const isUtilityVerb = /\b(xuat file|xuat pdf|tai pdf|in phieu|chia se|ma qr|qr code|kiem tra xung dot|bao su co|xoa lich)\b/.test(norm);
+    if (!isUtilityVerb && ((hasTripIntent && slotCueCount >= 1) || slotCueCount >= 2)) {
       if (key === "ANON" || key === "GUEST") {
         return {
           text: "Tôi hiểu bạn muốn nhờ **AI tự thiết kế lịch trình theo yêu cầu**. Hãy đăng nhập hoặc đăng ký tài khoản khách hàng (chỉ vài giây) để AI dựng sẵn toàn bộ lịch trình tối ưu cho bạn!",
@@ -597,7 +866,7 @@
         const exclLine = parsed.excludeLabels?.length ? `\n• **Loại trừ / Tránh**: ${parsed.excludeLabels.join(", ")}` : "";
         const todTxt = parsed.timeOfDay === "afternoon" ? " (chiều)" : parsed.timeOfDay === "evening" ? " (tối)" : "";
         return {
-          text: `Tôi đã phân tích yêu cầu của bạn bằng **AI NLP + Tối ưu ALNS**:\n` +
+          text: `Tôi đã phân tích từng vế yêu cầu bằng **AI NLU + Tối ưu ALNS**:\n` +
             `• **Thời gian**: ${parsed.days} ngày${todTxt} (${parsed.NgayBD} → ${parsed.NgayKT})\n` +
             `• **Số lượng**: ${parsed.people} vé/người • **Phương tiện**: ${modeTxt}\n` +
             `• **Ngân sách**: ${budgetTxt}${desireLine}${exclLine}\n` +
@@ -620,30 +889,137 @@
       }
     }
 
-    let best = null;
-    let bestScore = 0;
+    // 2. Word-by-word Concept Extraction (Words, Bigrams, Trigrams + Fuzzy Typo Matching)
+    const { words, contentWords, bigrams, trigrams } = tokenizeWords(norm);
+    const padded = ` ${norm} `;
+    const scores = Object.fromEntries(INTENTS.map((it) => [it.id, 0]));
+    const matchedActions = new Set();
+    const matchedObjects = new Set();
+    const tokenEvidence = [];
+    const seenEvidence = new Set();
 
-    for (const intent of INTENTS) {
-      let score = 0;
-      for (const ph of intent.phrases) {
-        if (norm.includes(ph)) {
-          score += 12 + ph.split(" ").length * 3;
+    const recordEvidence = (phrase, roleLabel) => {
+      if (seenEvidence.has(phrase)) return;
+      seenEvidence.add(phrase);
+      tokenEvidence.push(`"${phrase}" (${roleLabel})`);
+    };
+
+    const scoreConcepts = (concepts, roleKind, foundSet) => {
+      for (const c of concepts) {
+        let hitTerm = null;
+        let hitWeight = 0;
+        // Exact multi-word phrases first (longest first -> prevents single word double-counting)
+        const sortedTerms = [...c.terms].sort((a, b) => b.length - a.length);
+        for (const term of sortedTerms) {
+          if (term.includes(" ")) {
+            if (padded.includes(` ${term} `) || bigrams.includes(term) || trigrams.includes(term)) {
+              hitTerm = term;
+              hitWeight = 1.0 + term.split(" ").length * 0.25;
+              break;
+            }
+          } else if (words.includes(term)) {
+            hitTerm = term;
+            hitWeight = 1.0;
+            break;
+          }
+        }
+        // Fuzzy typo fallback against individual words if no exact match
+        if (!hitTerm) {
+          for (const term of sortedTerms) {
+            if (term.includes(" ") || term.length < 4) continue;
+            for (const w of contentWords) {
+              const sim = fuzzyWordMatch(w, term);
+              if (sim > 0) {
+                hitTerm = `${w} ≈ ${term}`;
+                hitWeight = sim * 0.9;
+                break;
+              }
+            }
+            if (hitTerm) break;
+          }
+        }
+        if (hitTerm) {
+          foundSet.add(c.code);
+          recordEvidence(hitTerm, `${roleKind}: ${c.label}`);
+          for (const [intentId, pts] of Object.entries(c.targets || {})) {
+            if (scores[intentId] !== undefined) {
+              scores[intentId] += pts * hitWeight;
+            }
+          }
         }
       }
-      for (const kw of intent.keywords) {
-        if (norm.includes(kw)) score += 4;
-      }
-      // Subtle context boost if user is currently on that screen
-      if (curView === "itineraries" && intent.id.startsWith("ITIN_")) score += 2;
-      if (curView === "map" && intent.id.startsWith("MAP_")) score += 2;
-      if (score > bestScore) {
-        bestScore = score;
-        best = intent;
+    };
+
+    scoreConcepts(ACTION_CONCEPTS, "Hành động", matchedActions);
+    scoreConcepts(OBJECT_CONCEPTS, "Đối tượng", matchedObjects);
+
+    // 3. Phrase & Intent-level Exact Matching (word-boundary safe)
+    for (const intent of INTENTS) {
+      for (const ph of intent.phrases) {
+        if (padded.includes(` ${ph} `)) {
+          scores[intent.id] += 18 + ph.split(" ").length * 4;
+        }
       }
     }
 
-    if (best && bestScore >= 4) {
-      return best.buildReply({ key, label, s, curView });
+    // 4. Compositional Rule Fusion (Ghép Động từ + Danh từ để chọn đúng 100% ý định cả câu!)
+    let compositeRuleHit = null;
+    for (const rule of COMPOSITE_RULES) {
+      const aHit = rule.actions.some((a) => matchedActions.has(a));
+      const oHit = rule.objects.length === 0 || rule.objects.some((o) => matchedObjects.has(o));
+      const rHit = !rule.extraRe || rule.extraRe.test(norm);
+      if (aHit && oHit && rHit) {
+        scores[rule.intent] += rule.boost;
+        if (rule.secondary && scores[rule.secondary] !== undefined) {
+          scores[rule.secondary] += Math.round(rule.boost * 0.55);
+        }
+        if (!compositeRuleHit || rule.boost > compositeRuleHit.boost) {
+          compositeRuleHit = rule;
+        }
+      }
+    }
+
+    // Tiny context tie-breaker ONLY (+1.5) when two intents are otherwise tied
+    if (curView === "itineraries") {
+      scores.ITIN_CREATE += 1.5;
+      scores.ITIN_AUTOPICK_OPT += 1.0;
+    } else if (curView === "map") {
+      scores.MAP_GIS += 1.5;
+    }
+
+    // Rank top intents
+    const ranked = INTENTS
+      .map((it) => ({ intent: it, score: scores[it.id] }))
+      .sort((a, b) => b.score - a.score);
+
+    const best = ranked[0];
+    const second = ranked[1];
+
+    // Check live DB destination / service question if user asked a factual question or no strong command matched
+    const conclusionName = compositeRuleHit ? compositeRuleHit.name : best?.intent?.title;
+    const traceStr = tokenEvidence.length
+      ? `**Phân tích ngữ nghĩa**: ${tokenEvidence.slice(0, 4).join(" + ")} → **${conclusionName}**.\n\n`
+      : "";
+
+    const liveAns = tryLiveEntityQuestion(norm, key, traceStr);
+    if (liveAns && (!best || best.score < 28 || /\b(gia|may gio|mo cua|dong cua|bao nhieu|o dau)\b/.test(norm))) {
+      return liveAns;
+    }
+
+    if (best && best.score >= 8) {
+      const primaryReply = best.intent.buildReply({ key, label, s, curView, trace: traceStr });
+
+      // Compositional Multi-Intent Fusion: if user combined 2 clear actions in one sentence ("xuất pdf rồi chia sẻ qr"),
+      // append the secondary intent's primary shortcut button seamlessly!
+      if (second && second.score >= Math.max(20, best.score * 0.65) && second.intent.id !== best.intent.id) {
+        const secReply = second.intent.buildReply({ key, label, s, curView, trace: "" });
+        const existingLabels = new Set((primaryReply.actions || []).map((a) => a.label));
+        const extraBtns = (secReply.actions || []).filter((a) => !existingLabels.has(a.label)).slice(0, 2);
+        if (extraBtns.length) {
+          primaryReply.actions = [...(primaryReply.actions || []), ...extraBtns];
+        }
+      }
+      return primaryReply;
     }
 
     return buildGreeting(key, label, s, curView, rawText);
@@ -652,8 +1028,8 @@
   function buildGreeting(key, label, s, curView, unmatchedQuery = "") {
     const viewName = VIEW_LABELS[curView] || "Hệ thống";
     const prefix = unmatchedQuery
-      ? `Tôi chưa nhận rõ thao tác "${unmatchedQuery}", nhưng theo quyền **${label}** (đang ở **${viewName}**), bạn có thể bấm nhanh một trong các tính năng phù hợp dưới đây hoặc nhắn cụ thể hơn (ví dụ: *"tôi muốn đky lịch trình"*, *"đặt thuê xe"*, *"xem bản đồ"*):\n`
-      : `Xin chào! Tôi là **Trợ lý AI Dokkaebi Travel**. Theo quyền **${label}** (tại **${viewName}**), hãy nhắn điều bạn muốn làm — tôi sẽ hướng dẫn và mở nút thao tác ngay cho bạn:`;
+      ? `Tôi chưa tìm thấy thao tác khớp hoàn toàn với **"${unmatchedQuery}"**, nhưng theo quyền **${label}** (tại **${viewName}**), bạn có thể bấm nhanh chức năng bên dưới hoặc thử diễn đạt cụ thể như: *"xuất file lịch trình"*, *"chia sẻ lịch trình"*, *"giá vé Tháp Bà"*, *"tạo lịch trình 2 ngày dưới 2 triệu"*:\n`
+      : `Xin chào! Tôi là **Trợ lý AI Dokkaebi Travel** (NLU phân tích từng từ & ghép ý cả câu). Theo quyền **${label}** (tại **${viewName}**), bạn muốn làm gì tiếp theo?`;
 
     if (key === "ADMIN") {
       return {
@@ -707,25 +1083,25 @@
     if (key === "ADMIN") {
       return [
         "Tôi muốn đky lịch trình",
+        "Xuất file lịch trình",
         "Xem đối tác trên bản đồ",
-        "Thống kê doanh thu",
         "Sao lưu & Phân quyền"
       ];
     }
     if (key === "NV") {
       return [
         "Tạo lịch trình cho khách",
-        "Tối ưu lộ trình",
-        "Thêm hoặc sửa điểm đến",
+        "Xuất file lịch trình",
+        "Chia sẻ lịch trình",
         "Báo sự cố đổi điểm"
       ];
     }
     if (key === "KH") {
       return [
         "Tôi muốn đky lịch trình",
-        "Đặt dịch vụ đi kèm",
-        "Xem bản đồ của tôi",
-        "Nâng hạng thành viên"
+        "Xuất file lịch trình",
+        "Chia sẻ lịch trình",
+        "Đặt dịch vụ đi kèm"
       ];
     }
     return [
@@ -865,7 +1241,7 @@
         <div class="ai-chips-bar" id="dktAiChips"></div>
         <div class="ai-msg-list" id="dktAiMsgList"></div>
         <form class="ai-input-bar" id="dktAiForm">
-          <input id="dktAiInput" type="text" placeholder="Hỏi AI (vd: tôi muốn đky lịch trình, đặt xe...)" autocomplete="off" />
+          <input id="dktAiInput" type="text" placeholder="Hỏi AI (vd: xuất file lịch trình, chia sẻ qr...)" autocomplete="off" />
           <button type="submit" class="btn btn-teal btn-sm ai-send-btn" id="dktAiSendBtn">Gửi</button>
         </form>`;
       document.body.appendChild(panel);
