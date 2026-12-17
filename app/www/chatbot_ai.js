@@ -269,7 +269,7 @@
           actions: [
             { label: "Xuất PDF Lịch trình", icon: "printer", cls: "btn-blue", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("itinerary") },
             { label: "Xuất PDF Dự toán", icon: "printer", cls: "btn-primary", run: () => typeof openPrintTripPicker === "function" && openPrintTripPicker("cost_estimate") },
-            ...(key === "ADMIN" || key === "STAFF" ? [{ label: "Mở Thống kê xuất PDF", icon: "chart", cls: "btn-teal", run: () => navigate("stats") }] : [])
+            ...(key === "ADMIN" || key === "NV" ? [{ label: "Mở Thống kê xuất PDF", icon: "chart", cls: "btn-teal", run: () => navigate("stats") }] : [])
           ]
         };
       }
@@ -339,7 +339,7 @@
                 { label: "Bật / Tắt Vị trí GPS", icon: "target", cls: "btn-teal", run: () => document.getElementById("olBtnGps")?.click() }
               ]
             : [
-                ...(key === "CUSTOMER" || key === "STAFF" || key === "ADMIN" ? [{ label: "Dẫn đường GPS theo Lịch trình", icon: "route", cls: "btn-amber", run: () => navigate("map", "GPS_DRAFT") }] : []),
+                ...(key === "KH" || key === "NV" || key === "ADMIN" ? [{ label: "Dẫn đường GPS theo Lịch trình", icon: "route", cls: "btn-amber", run: () => navigate("map", "GPS_DRAFT") }] : []),
                 ...(s.isKH && s.maKH ? [{ label: "Bản đồ ĐĐDV của tôi", icon: "compass", cls: "btn-teal", run: () => navigate("map", "KH:" + s.maKH) }] : []),
                 { label: "Mở Bản đồ GIS Tổng quan", icon: "map", cls: "btn-blue", run: () => navigate("map", "DD_ALL") }
               ]
@@ -503,6 +503,55 @@
             : [{ label: "Mở Bản đồ Nha Trang", icon: "map", cls: "btn-blue", run: () => document.getElementById("btnGuestLogin")?.click() }]
         };
       }
+    },
+    {
+      id: "SHARE_QR_CAL",
+      title: "Chia sẻ mã QR, Lịch .ICS & Dự báo Thời tiết",
+      weight: 9,
+      phrases: ["chia se qr", "ma qr", "qr code", "lich ics", "google calendar", "xuat lich", "thoi tiet", "du bao thoi tiet"],
+      keywords: ["qr", "chia se", "ics", "calendar", "thoi tiet"],
+      buildReply: ({ key, curView }) => {
+        if (key === "ANON" || key === "GUEST") {
+          return {
+            text: "Hãy đăng nhập để dùng tính năng **Chia sẻ mã QR 1 chạm**, **Lưu lịch hẹn .ICS** và **Cảnh báo Thời tiết Nha Trang** ngay trên Lịch trình cá nhân.",
+            actions: [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
+          };
+        }
+        const inItin = curView === "itineraries";
+        return {
+          text: "Trong màn hình Lịch trình, bạn có thể:\n" +
+            "• Bấm **Chia sẻ QR** để tạo mã QR ISO/IEC 18004 (bạn bè quét xem lịch trình ngay không cần đăng nhập).\n" +
+            "• Bấm **Lịch .ICS** để đưa toàn bộ giờ tham quan kèm nhắc nhở trước 30 phút vào Google/Apple Calendar.\n" +
+            "• Kiểm tra dải **Thời tiết Nha Trang** để đổi điểm biển ngoài trời nếu dự báo có mưa.",
+          actions: inItin
+            ? [
+                { label: "Mở Chia sẻ QR ngay", icon: "share", cls: "btn-teal", run: () => document.getElementById("btnShareQrLT")?.click() },
+                { label: "Lưu vào Lịch .ICS", icon: "calendar", cls: "btn-amber", run: () => document.getElementById("btnExportIcsLT")?.click() }
+              ]
+            : [{ label: "Mở màn hình Lịch trình", icon: "route", cls: "btn-blue", run: () => navigate("itineraries") }]
+        };
+      }
+    },
+    {
+      id: "SMART_INSIGHTS_ADMIN",
+      title: "Phân tích Điểm nghẽn Giờ cao điểm & Gợi ý Combo",
+      weight: 9,
+      phrases: ["diem nghen", "gio cao diem", "qua tai", "combo dich vu", "phan tich thong minh"],
+      keywords: ["nghen", "cao diem", "qua tai", "combo"],
+      buildReply: ({ key }) => {
+        if (key === "ADMIN" || key === "NV") {
+          return {
+            text: "Hệ thống tự động quét khung giờ trùng lặp trên toàn bộ lịch trình để phát hiện **điểm nghẽn giờ cao điểm** và gợi ý **combo dịch vụ đi kèm** phù hợp theo hạng khách hàng ngay trên Bàn làm việc trung tâm.",
+            actions: [{ label: "Xem Phân tích Thông minh", icon: "sparkles", cls: "btn-teal", run: () => navigate("dashboard") }]
+          };
+        }
+        return {
+          text: "Gợi ý combo tiết kiệm được cá nhân hóa trực tiếp trong tab **Đăng ký & Đề xuất DV đi kèm** khi bạn lập lịch trình.",
+          actions: key === "KH"
+            ? [{ label: "Mở Lịch trình của tôi", icon: "route", cls: "btn-teal", run: () => navigate("itineraries") }]
+            : [{ label: "Đăng nhập để xem", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }]
+        };
+      }
     }
   ];
 
@@ -512,6 +561,54 @@
     const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
 
     if (!norm) return buildGreeting(key, label, s, curView);
+
+    // Smart Prompt-to-Itinerary check when user specifies days / people / budget / preferences
+    const hasTripIntent = /(lich trinh|tour|chuyen di|ke hoach|tao|lap|dang ky)/.test(norm);
+    const slotCueCount = [
+      /\b\d+\s*(ngay|n\b|hom)/.test(norm),
+      /\b(\d+\s*(nguoi|khach|ve)|cap doi|gia dinh)\b/.test(norm),
+      /\b(\d+(?:[.,]\d+)?\s*(trieu|tr\d|k\b|nghin)|ngan sach)\b/.test(norm),
+      /\b(xe may|o to|taxi|grab|di bo)\b/.test(norm),
+      /\b(tam bun|hai san|bien dao|thu gian|van hoa)\b/.test(norm)
+    ].filter(Boolean).length;
+
+    if ((hasTripIntent && slotCueCount >= 1) || slotCueCount >= 2) {
+      if (key === "ANON" || key === "GUEST") {
+        return {
+          text: "Tôi hiểu bạn muốn nhờ **AI tự thiết kế lịch trình theo yêu cầu**. Hãy đăng nhập hoặc đăng ký tài khoản khách hàng (chỉ vài giây) để AI dựng sẵn toàn bộ lịch trình tối ưu cho bạn!",
+          actions: [
+            { label: "Đăng ký tài khoản mới", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() },
+            ...(key === "GUEST" ? [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }] : [])
+          ]
+        };
+      }
+      if (typeof window.parseItineraryPrompt === "function") {
+        const parsed = window.parseItineraryPrompt(rawText, state.lookups || {});
+        const modeTxt = parsed.transportMode === "motorbike" ? "Xe máy" : parsed.transportMode === "taxi" ? "Taxi" : parsed.transportMode === "walk" ? "Đi bộ" : "Ô tô";
+        const budgetTxt = parsed.maxBudget > 0 ? `${fmtMoney(parsed.maxBudget)}` : "Linh hoạt";
+        return {
+          text: `Tôi đã phân tích yêu cầu của bạn bằng **AI NLP + Tối ưu ALNS**:\n` +
+            `• **Thời gian**: ${parsed.days} ngày (${parsed.NgayBD} → ${parsed.NgayKT})\n` +
+            `• **Số lượng**: ${parsed.people} vé/người • **Phương tiện**: ${modeTxt}\n` +
+            `• **Trần ngân sách**: ${budgetTxt}\n` +
+            `Bấm nút bên dưới để AI chọn điểm và dựng sẵn lộ trình ngay!`,
+          actions: [
+            {
+              label: "AI Tạo ngay bản nháp Lịch trình",
+              icon: "sparkles",
+              cls: "btn-teal",
+              run: async () => {
+                if (typeof window.generateSmartDraftFromPrompt !== "function") return;
+                await window.generateSmartDraftFromPrompt(rawText);
+                navigate("itineraries", "RESTORE_DRAFT");
+                showToast(`AI đã dựng nháp lịch trình ${parsed.days} ngày cho ${parsed.people} người!`, "ok");
+              }
+            },
+            { label: "Mở form Lập lịch trình trống", icon: "plus", cls: "btn-outline", run: () => navigate("itineraries", s.isKH && s.maKH ? `NEW:${s.maKH}` : "NEW:") }
+          ]
+        };
+      }
+    }
 
     let best = null;
     let bestScore = 0;

@@ -17,7 +17,10 @@ import {
   tryParsePointWkt,
 } from "./_gis_engine.mjs";
 import {
+  analyzeCongestionAndCombos,
   appendRoutedLeg,
+  autoPickSmartStops,
+  classifyDestDomain,
   diffDaysInclusive,
   enrichItineraryStops,
   formatMoney,
@@ -28,6 +31,75 @@ import {
   timeToMin,
 } from "./_algorithms.mjs";
 import * as svc from "./_service.mjs";
+
+const WEATHER_CACHE = new Map();
+async function fetchNhaTrangWeather(fromIso, toIso) {
+  const from = String(fromIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const to = String(toIso || from).slice(0, 10);
+  const cacheKey = `${from}..${to}`;
+  const hit = WEATHER_CACHE.get(cacheKey);
+  if (hit && Date.now() - hit.ts < 1800000) return hit.data;
+
+  const daysMap = {};
+  let source = "open-meteo";
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 3500);
+    const url = "https://api.open-meteo.com/v1/forecast?latitude=12.2451&longitude=109.1943&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&forecast_days=14&timezone=Asia%2FBangkok";
+    const resp = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (resp.ok) {
+      const j = await resp.json();
+      const d = j.daily || {};
+      (d.time || []).forEach((dt, i) => {
+        const rainProb = toNum(d.precipitation_probability_max?.[i], 20);
+        const wind = toNum(d.wind_speed_10m_max?.[i], 14);
+        const wmo = parseInt(d.weather_code?.[i] ?? 2, 10);
+        const rainRisk = Math.min(100, Math.round(Math.max(rainProb, wmo >= 61 ? 75 : wmo >= 51 ? 55 : 0, wind > 30 ? 68 : 0)));
+        daysMap[dt] = {
+          date: dt,
+          wmo,
+          tempMin: toNum(d.temperature_2m_min?.[i], 24),
+          tempMax: toNum(d.temperature_2m_max?.[i], 31),
+          rainProb,
+          windKmh: wind,
+          rainRisk,
+          advisory: rainRisk >= 60 ? "Biển động / Mưa lớn: ưu tiên điểm trong nhà" : rainRisk >= 40 ? "Có thể có mưa nhẹ" : "Nắng đẹp, thuận lợi biển đảo",
+        };
+      });
+    } else {
+      source = "climatology";
+    }
+  } catch {
+    source = "climatology";
+  }
+
+  // Fill any requested date range missing from live forecast with Nha Trang climatology model
+  const nDays = Math.min(14, diffDaysInclusive(from, to));
+  for (let i = 0; i < nDays; i++) {
+    const dt = new Date(`${from}T00:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + i);
+    const iso = dt.toISOString().slice(0, 10);
+    if (daysMap[iso]) continue;
+    const m = parseInt(iso.slice(5, 7), 10) || 6;
+    const rainySeason = m >= 9 && m <= 12;
+    const rainProb = rainySeason ? 42 : 15;
+    const windKmh = rainySeason ? 21 : 13;
+    daysMap[iso] = {
+      date: iso,
+      wmo: rainySeason ? 3 : 1,
+      tempMin: rainySeason ? 23 : 26,
+      tempMax: rainySeason ? 29 : 33,
+      rainProb,
+      windKmh,
+      rainRisk: rainySeason ? 42 : 15,
+      advisory: rainySeason ? "Mùa mưa nhẹ ven biển: kiểm tra trước khi đi đảo" : "Khí hậu ôn hòa, thuận lợi tham quan",
+    };
+  }
+  const out = { source, days: daysMap };
+  WEATHER_CACHE.set(cacheKey, { ts: Date.now(), data: out });
+  return out;
+}
 
 function readJsonBody(req) {
   return new Promise((resolve) => {
@@ -158,6 +230,8 @@ export default async function handler(req, res) {
         ok: true,
         data: {
           mode: db.kind || "sqlite",
+          folder: db.kind === "supabase" ? "Cloud Supabase (Vercel)" : "Backup cục bộ",
+          files: [],
           backups: [],
           message: "Hệ thống đám mây tự động sao lưu định kỳ dữ liệu và nhật ký giao dịch.",
         },
@@ -485,20 +559,23 @@ export default async function handler(req, res) {
       };
       const rawItems = Array.isArray(body.stops) ? body.stops : Array.isArray(body.items) ? body.items : [];
 
+      const optOpts = {
+        transportMode: sVal(body, "transportMode") || "car",
+        pacing: sVal(body, "pacing") || "balanced",
+        maxBudget: toNum(body.maxBudget ?? hdr.maxBudget, 0),
+        preferMealsInWindow: body.preferMealsInWindow !== false,
+        weatherByDate: body.weatherByDate && typeof body.weatherByDate === "object" ? body.weatherByDate : null,
+      };
       let resData;
       if (path.endsWith("/auto-pick")) {
-        const soDiemNgay = Math.max(1, Math.min(6, parseInt(pick(body, "soDiemNgay", "limit") ?? 3, 10) || 3));
-        const nDays = diffDaysInclusive(header.NgayBD, header.NgayKT);
-        const desired = Math.min(ds.destinations.length, Math.max(2, soDiemNgay * nDays));
-        const usedIds = new Set(rawItems.map((x) => sVal(x, "MaDDDV")));
-        const cat = sVal(body, "MaLoaiDDDV", "loai");
-        const extra = ds.destinations
-          .filter((d) => !usedIds.has(d.MaDDDV) && (!cat || d.MaLoaiDDDV === cat))
-          .slice(0, Math.max(0, desired - rawItems.length))
-          .map((d) => ({ MaDDDV: d.MaDDDV, SoLuongVeDDDV: 1 }));
-        const combined = [...rawItems, ...extra];
-        resData = optimizeDraftItinerary(header, combined, ddMap, dvMap);
-        resData.added = extra.length;
+        resData = autoPickSmartStops(header, rawItems, ddMap, dvMap, ds.destinations, {
+          ...optOpts,
+          soDiemNgay: pick(body, "soDiemNgay", "limit") ?? 3,
+          soLuongVe: pick(body, "soLuongVe", "SoLuongVeDDDV") ?? 1,
+          MaLoaiDDDV: sVal(body, "MaLoaiDDDV", "loai"),
+          categories: body.categories,
+          preferenceText: sVal(body, "preferenceText", "prompt"),
+        });
       } else if (path.endsWith("/recalc")) {
         const enriched = enrichItineraryStops(rawItems, ddMap, dvMap);
         let totalKm = 0;
@@ -515,7 +592,7 @@ export default async function handler(req, res) {
         const shapeLt = linePts.length >= 2 ? `LINESTRING(${linePts.join(", ")})` : "";
         resData = { message: "Đã tính lại chi phí & quãng đường.", QuangDuong: quangDuong, ShapeLT: shapeLt, items: enriched };
       } else {
-        resData = optimizeDraftItinerary(header, rawItems, ddMap, dvMap);
+        resData = optimizeDraftItinerary(header, rawItems, ddMap, dvMap, optOpts);
       }
 
       const items = resData.items || [];
@@ -746,6 +823,26 @@ export default async function handler(req, res) {
       if (ex && sess.role === "Khách hàng" && ex.MaKH !== sess.maKH) throw new ApiError("Không có quyền xóa lịch trình người khác.", 403);
       await db.deleteWhere("LichTrinh", { MaLT: id });
       return sendJson(res, 200, { ok: true, data: { message: `Đã xóa lịch trình ${id}.` } });
+    }
+    if (path === "/api/smart/weather" && method === "GET") {
+      const w = await fetchNhaTrangWeather(qGet(q, "from"), qGet(q, "to"));
+      return sendJson(res, 200, { ok: true, data: w });
+    }
+    if (path === "/api/smart/insights" && method === "GET") {
+      const ds = await loadGisDataset(db);
+      const allItins = await db.selectAll("LichTrinh", { order: "MaLT" });
+      const allStops = await db.selectAll("ChiTietLichTrinh", { order: "ThuTu" });
+      const reqKH = qGet(q, "maKH") || sess.maKH || "";
+      let targetCustomer = null;
+      if (reqKH) {
+        const c = await db.selectOne("KhachHang", { MaKH: reqKH });
+        if (c) {
+          const lk = await db.selectOne("LoaiKH", { MaLoaiKH: c.MaLoaiKH });
+          targetCustomer = { ...c, TenLoaiKH: lk?.TenLoaiKH || "" };
+        }
+      }
+      const insights = analyzeCongestionAndCombos(allItins, allStops, ds, targetCustomer);
+      return sendJson(res, 200, { ok: true, data: insights });
     }
     if (path.startsWith("/api/itineraries/") && method === "GET") {
       const rest = path.slice("/api/itineraries/".length);

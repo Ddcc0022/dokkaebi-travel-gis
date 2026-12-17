@@ -1908,10 +1908,15 @@
       if (navigator.geolocation) {
         gpsWatchId = navigator.geolocation.watchPosition(
           (pos) => {
-            pushLiveCoord(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15, (pos.coords.speed || 0) * 3.6);
+            const la = pos.coords.latitude;
+            const ln = pos.coords.longitude;
+            pushLiveCoord(la, ln, pos.coords.accuracy || 15, (pos.coords.speed || 0) * 3.6);
+            if (lastGuideSteps.length) {
+              evaluateLiveGeofenceAlerts({ lat: la, lng: ln, accuracy: Math.round(pos.coords.accuracy || 15), source: "GPS trực tiếp" });
+            }
             if (!gpsCenteredOnce) {
               gpsCenteredOnce = true;
-              zoomToCoords(pos.coords.latitude, pos.coords.longitude, 15.2);
+              zoomToCoords(la, ln, 15.2);
             }
           },
           () => {
@@ -1933,11 +1938,30 @@
     }
 
     // ------------------------------------------------------------------------
-    // DEVICE GPS -> EACH ITINERARY DESTINATION STEP-BY-STEP NAVIGATION GUIDE
+    // DEVICE GPS -> EACH ITINERARY DESTINATION + GEOFENCING 200m + SLACK ALERT
     // ------------------------------------------------------------------------
     let lastGuideSteps = [];
     let completedStopKeys = new Set();
+    let notifiedGeofenceKeys = new Set();
     let activeGuideStopIdx = 0;
+
+    const toMinsClock = (hhmm, def = 1320) => {
+      const m = String(hhmm || "").match(/^(\d{1,2}):(\d{1,2})/);
+      return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : def;
+    };
+
+    const evaluateLiveGeofenceAlerts = (origin) => {
+      if (!origin || !lastGuideSteps.length) return;
+      for (const st of lastGuideSteps) {
+        const meters = Math.round(havKm([origin.lat, origin.lng], [st.pin.lat, st.pin.lng]) * 1000);
+        st.metersAway = meters;
+        if (meters <= 200 && !completedStopKeys.has(st.key) && !notifiedGeofenceKeys.has(st.key)) {
+          notifiedGeofenceKeys.add(st.key);
+          showToast(`Vùng đệm 200 m: Bạn đã tới gần [${st.pin.title}] (cách ${meters} m)!`, "ok");
+        }
+      }
+      renderGuideCards(origin);
+    };
 
     const getCompassDirection = (lat1, lon1, lat2, lon2) => {
       const dLon = toRad(lon2 - lon1);
@@ -2019,20 +2043,35 @@
       listEl.innerHTML = lastGuideSteps.map((st, idx) => {
         const isDone = completedStopKeys.has(st.key);
         const isActive = idx === activeGuideStopIdx;
+        const meters = st.metersAway !== undefined ? st.metersAway : Math.round(havKm([origin.lat, origin.lng], [st.pin.lat, st.pin.lng]) * 1000);
+        const inGeofence = meters <= 200 && !isDone;
+        const nearbyDvs = inGeofence
+          ? (layersData.partners || [])
+              .map(dv => ({ ...dv, dm: Math.round(havKm([st.pin.lat, st.pin.lng], [dv.ViDo, dv.KinhDo]) * 1000) }))
+              .sort((a, b) => a.dm - b.dm)
+              .slice(0, 2)
+          : [];
+        const slackAlert = !isDone && st.slackMins !== null && st.slackMins >= -90 && st.slackMins < 25;
         return `
-          <div style="background:${isActive ? "#FFFBEB" : "#FFFFFF"};border:1.5px solid ${isActive ? "#F59E0B" : (isDone ? "#A7F3D0" : "#CBD5E1")};border-radius:8px;padding:8px">
+          <div style="background:${inGeofence ? "#ECFDF5" : (isActive ? "#FFFBEB" : "#FFFFFF")};border:1.5px solid ${inGeofence ? "#10B981" : (isActive ? "#F59E0B" : (isDone ? "#A7F3D0" : "#CBD5E1"))};border-radius:8px;padding:8px">
             <div style="display:flex;align-items:flex-start;gap:7px">
-              <span class="map-dir-num" style="background:${isDone ? "#0D9488" : (isActive ? "#D97706" : (st.pin.color || "#0284C7"))}">${esc(st.pin.num || idx + 1)}</span>
+              <span class="map-dir-num" style="background:${isDone ? "#0D9488" : (inGeofence ? "#059669" : (isActive ? "#D97706" : (st.pin.color || "#0284C7")))}">${esc(st.pin.num || idx + 1)}</span>
               <div style="min-width:0;flex:1">
-                <div style="font-weight:700;font-size:12px;color:#0B2545">${esc(st.pin.title)} ${isDone ? `<span class="badge badge-teal" style="font-size:10px">Đã tới</span>` : ""}</div>
+                <div style="font-weight:700;font-size:12px;color:#0B2545">
+                  ${esc(st.pin.title)}
+                  ${isDone ? `<span class="badge badge-teal" style="font-size:10px">Đã tới</span>` : ""}
+                  ${inGeofence ? `<span class="badge badge-teal" style="font-size:10px;background:#059669;color:#fff">Vùng 200 m (${meters} m)</span>` : ""}
+                </div>
                 <div style="font-size:11px;color:#0369A1;font-weight:600;margin-top:2px">Từ thiết bị: ${st.km.toFixed(2)} km (~${st.minutes} phút) • Hướng ${esc(st.compass)}</div>
+                ${slackAlert ? `<div style="font-size:11px;color:#B91C1C;font-weight:700;margin-top:2px">${st.slackMins <= 0 ? `Cảnh báo: Sắp tới giờ đóng cửa (${esc(st.gioDong)}), cần xuất phát ngay!` : `Lưu ý: Còn ~${st.slackMins} phút trước giờ đóng cửa (${esc(st.gioDong)}).`}</div>` : ""}
                 <div style="font-size:11px;color:#475569;margin-top:2px">Qua: ${esc(st.streets.join(" → "))}</div>
+                ${nearbyDvs.length ? `<div style="font-size:10.5px;color:#065F46;margin-top:2px">Gần bạn: ${nearbyDvs.map(x => `${esc(x.TenDVDK)} (${x.dm} m)`).join(" • ")}</div>` : ""}
                 ${st.subInfo ? `<div style="font-size:10.5px;color:#64748B;margin-top:1px">${esc(st.subInfo)}</div>` : ""}
               </div>
             </div>
             <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
               <button type="button" class="btn ${isActive ? "btn-amber" : "btn-blue"} btn-xs" data-guide-go="${idx}">${ico("route", 11)} Dẫn tới đây</button>
-              <button type="button" class="btn ${isDone ? "btn-outline" : "btn-teal"} btn-xs" data-guide-done="${idx}">${ico("check", 11)} ${isDone ? "Hoàn tác" : "Đã tới ĐĐDV này"}</button>
+              <button type="button" class="btn ${isDone ? "btn-outline" : "btn-teal"} btn-xs" data-guide-done="${idx}">${ico("check", 11)} ${isDone ? "Hoàn tác" : (inGeofence ? "Check-in hoàn thành" : "Đã tới ĐĐDV này")}</button>
             </div>
           </div>`;
       }).join("");
@@ -2084,9 +2123,15 @@
         return;
       }
       const routes = await Promise.all(stops.map(p => computeLegRoute(origin.lat, origin.lng, p.lat, p.lng)));
+      const nowDt = new Date();
+      const nowMins = nowDt.getHours() * 60 + nowDt.getMinutes();
       lastGuideSteps = stops.map((p, idx) => {
         const ddObj = (layersData.destinations || []).find(d => d.MaDDDV === p.id);
-        const subInfo = ddObj ? `Giờ mở: ${ddObj.GioMo || "06:00"}–${ddObj.GioDong || "22:00"} • Giá vé: ${fmtGiaVe(ddObj.GiaVe)}` : (p.sub || "");
+        const gioDong = ddObj?.GioDong || "22:00";
+        const minVisit = Math.min(45, Number(ddObj?.ThoiLuongThamQuan || 45));
+        const slackMins = ddObj ? (toMinsClock(gioDong, 1320) - (nowMins + routes[idx].minutes + minVisit)) : null;
+        const metersAway = Math.round(havKm([origin.lat, origin.lng], [p.lat, p.lng]) * 1000);
+        const subInfo = ddObj ? `Giờ mở: ${ddObj.GioMo || "06:00"}–${gioDong} • Giá vé: ${fmtGiaVe(ddObj.GiaVe)}` : (p.sub || "");
         return {
           key: `${p.id || idx}:${p.num || idx}`,
           pin: p,
@@ -2094,6 +2139,9 @@
           minutes: routes[idx].minutes,
           streets: routes[idx].streets,
           compass: getCompassDirection(origin.lat, origin.lng, p.lat, p.lng),
+          gioDong,
+          slackMins,
+          metersAway,
           subInfo
         };
       });

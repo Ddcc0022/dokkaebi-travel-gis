@@ -112,7 +112,30 @@ registerView("itineraries", async (arg = null) => {
             <div class="field"><label>Ngày bắt đầu *</label><input id="ltBD" type="date" /></div>
             <div class="field"><label>Ngày kết thúc *</label><input id="ltKT" type="date" /></div>
             <div class="field"><label>Quãng đường tối ưu</label><input id="ltKm" readonly value="0.00 km" /></div>
+            <div class="field"><label>Phương tiện (Vận tốc)</label>
+              <select id="ltTransport">
+                <option value="car">Ô tô / Xe du lịch (28 km/h)</option>
+                <option value="motorbike">Xe máy linh hoạt (32 km/h)</option>
+                <option value="taxi">Taxi / Grab nhanh (34 km/h)</option>
+                <option value="walk">Đi bộ khám phá (5 km/h)</option>
+              </select>
+            </div>
+            <div class="field"><label>Nhịp độ tham quan</label>
+              <select id="ltPacing">
+                <option value="balanced">Cân bằng + Đúng giờ ăn</option>
+                <option value="relaxed">Thư giãn nghỉ dưỡng (+20p)</option>
+                <option value="intensive">Khám phá dày đặc (+4p)</option>
+              </select>
+            </div>
+            <div class="field"><label>Trần ngân sách (đ, 0=Không giới hạn)</label><input id="ltMaxBudget" type="number" min="0" step="50000" value="0" placeholder="VD: 1500000" /></div>
           </div>
+
+          <!-- AI Prompt-to-Itinerary & Real-time Weather Strip -->
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#F0F9FF;border:1px solid #BAE6FD;padding:8px 10px;border-radius:10px;margin:8px 0">
+            <input id="aiPromptInput" type="text" placeholder="Tạo lịch trình bằng câu nói AI (vd: 2 ngày cho 2 người ngân sách 2 triệu đi xe máy thích tắm bùn hải sản)" style="flex:1;min-width:220px" />
+            <button type="button" class="btn btn-teal btn-sm" id="btnAiBuildTrip">${ico("sparkles", 13)} Tạo bằng AI</button>
+          </div>
+          <div id="ltWeatherStrip" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:12px"></div>
 
           <!-- Distance, Duration, Ticket Cost & Stop Progress Summary Strip -->
           <div class="budget-meter-card" id="ltSummaryStrip">
@@ -135,6 +158,8 @@ registerView("itineraries", async (arg = null) => {
             <button class="btn btn-amber btn-sm" id="btnGpsGuideLT" title="Hướng dẫn di chuyển từ vị trí thiết bị hiện tại tới từng ĐĐDV">${ico("gps", 13)} Dẫn đường GPS</button>
             <button class="btn btn-outline btn-sm" id="btnMapKH" title="Xem toàn bộ điểm đến dịch vụ của khách hàng">${ico("compass", 13)} Bản đồ ĐĐDV KH</button>
             <button class="btn btn-outline btn-sm" id="btnPrintLT">${ico("printer", 13)} In / Xuất PDF</button>
+            <button class="btn btn-outline btn-sm" id="btnShareQrLT" title="Tạo mã QR chia sẻ lịch trình 1 chạm">${ico("share", 13)} Chia sẻ QR</button>
+            <button class="btn btn-outline btn-sm" id="btnExportIcsLT" title="Lưu lịch trình vào Google/Apple Calendar (.ics)">${ico("calendar", 13)} Lịch .ICS</button>
           </div>
         </div>
 
@@ -813,6 +838,54 @@ registerView("itineraries", async (arg = null) => {
             <td>${statusBadge(s.TrangThai)}</td>
             <td style="font-size:12px">${esc(s.GhiChu)}</td>
           </tr>`).join("");
+    if (typeof refreshWeatherStrip === "function") refreshWeatherStrip();
+  };
+
+  let latestWeatherData = null;
+  const refreshWeatherStrip = async () => {
+    const strip = document.getElementById("ltWeatherStrip");
+    if (!strip || typeof window.getWeatherAdvisory !== "function") return;
+    const bd = document.getElementById("ltBD")?.value;
+    const kt = document.getElementById("ltKT")?.value || bd;
+    if (!bd) { strip.style.display = "none"; return; }
+    try {
+      const w = await window.getWeatherAdvisory(bd, kt);
+      latestWeatherData = w;
+      const days = Object.values(w?.days || {});
+      if (!days.length || !document.getElementById("ltWeatherStrip")) return;
+      const seaAtRisk = draftStops.filter(st => {
+        const dObj = ddMap.get(st.MaDDDV) || st;
+        const wDay = w.days?.[String(st.NgayThamQuan || bd).slice(0, 10)];
+        return wDay && wDay.rainRisk >= 55 && typeof window.isOutdoorSeaDest === "function" && window.isOutdoorSeaDest(dObj);
+      });
+      strip.style.display = "flex";
+      strip.innerHTML = `
+        <span style="font-weight:700;color:#0B2545">Thời tiết Nha Trang:</span>
+        ${days.slice(0, 5).map(d => `<span class="badge ${d.rainRisk >= 55 ? "badge-orange" : "badge-teal"}">${esc(d.date.slice(5))}: ${d.tempMin}–${d.tempMax}°C • Mưa ${d.rainProb}%</span>`).join("")}
+        ${seaAtRisk.length ? `<span class="badge badge-red">Cảnh báo biển/mưa (${seaAtRisk.length} điểm ngoài trời)</span> <button type="button" class="btn btn-amber btn-xs" id="btnWeatherSwap">Đổi điểm mưa → Trong nhà</button>` : ""}
+      `;
+      const swBtn = document.getElementById("btnWeatherSwap");
+      if (swBtn) swBtn.onclick = async () => {
+        const usedIds = new Set(draftStops.map(x => x.MaDDDV));
+        const indoorPool = (lu.diemDen || []).filter(d => !usedIds.has(d.MaDDDV) && (typeof window.isOutdoorSeaDest !== "function" || !window.isOutdoorSeaDest(d)));
+        let swapped = 0;
+        draftStops = draftStops.map(st => {
+          const dObj = ddMap.get(st.MaDDDV) || st;
+          const wDay = w.days?.[String(st.NgayThamQuan || bd).slice(0, 10)];
+          if (wDay && wDay.rainRisk >= 55 && typeof window.isOutdoorSeaDest === "function" && window.isOutdoorSeaDest(dObj) && indoorPool.length) {
+            const repl = indoorPool.shift();
+            swapped++;
+            return sanitizeStopV9({ ...st, MaDDDV: repl.MaDDDV, TenDDDV: repl.TenDDDV, GiaVe: repl.GiaVe, GioMo: repl.GioMo, GioDong: repl.GioDong });
+          }
+          return st;
+        });
+        if (swapped) {
+          setDirty(true);
+          document.getElementById("btnOptimize")?.click();
+          showToast(`Đã tự động đổi ${swapped} điểm biển/ngoài trời sang điểm trong nhà phù hợp thời tiết!`, "ok");
+        }
+      };
+    } catch {}
   };
 
   // Watch exact LichTrinh header fields for dirty state & refresh summary days
@@ -900,6 +973,11 @@ registerView("itineraries", async (arg = null) => {
     setCodeVisibility(!hideCode);
     document.getElementById("ltMa").readOnly = !isNew || hideCode;
     applyHeaderToForm(snap.header || {});
+    if (snap.smartMeta) {
+      if (snap.smartMeta.transportMode && document.getElementById("ltTransport")) document.getElementById("ltTransport").value = snap.smartMeta.transportMode;
+      if (snap.smartMeta.pacing && document.getElementById("ltPacing")) document.getElementById("ltPacing").value = snap.smartMeta.pacing;
+      if (snap.smartMeta.maxBudget && document.getElementById("ltMaxBudget")) document.getElementById("ltMaxBudget").value = snap.smartMeta.maxBudget;
+    }
     setDirty(Boolean(snap.dirty));
     document.querySelectorAll("#ltTbody tr").forEach(tr => tr.classList.toggle("selected", !isNew && tr.dataset.id === curMa));
     renderDraftTables();
@@ -930,11 +1008,14 @@ registerView("itineraries", async (arg = null) => {
   };
 
   const loadList = async () => {
-    const list = await syncListRows();
     if (restoreDraft && state.draftItinerary) {
       restoreDraft = false;
       restoreFromDraftSnapshot();
-    } else if (forceNew) {
+      syncListRows().catch(() => {});
+      return;
+    }
+    const list = await syncListRows();
+    if (forceNew) {
       forceNew = false;
       const k = forceNewForKH; forceNewForKH = "";
       startNew(k);
@@ -1075,6 +1156,33 @@ registerView("itineraries", async (arg = null) => {
     showToast("Đã thêm điểm đến [" + dd.TenDDDV + "] vào bản nháp (bấm Lưu lịch trình để ghi vào CSDL).", "ok");
   };
 
+  const readSmartOptParams = () => ({
+    transportMode: document.getElementById("ltTransport")?.value || "car",
+    pacing: document.getElementById("ltPacing")?.value || "balanced",
+    maxBudget: Number(document.getElementById("ltMaxBudget")?.value || 0),
+    preferMealsInWindow: true,
+    weatherByDate: latestWeatherData?.days || null
+  });
+
+  // 0. Tạo bản nháp bằng AI Prompt tự nhiên
+  const aiBuildBtn = document.getElementById("btnAiBuildTrip");
+  if (aiBuildBtn) aiBuildBtn.onclick = async () => {
+    const promptTxt = (document.getElementById("aiPromptInput")?.value || "").trim();
+    if (!promptTxt) { showToast("Hãy nhập mô tả nhu cầu chuyến đi (vd: 2 ngày cho 2 người thích tắm bùn hải sản)!", "warn"); return; }
+    if (typeof window.generateSmartDraftFromPrompt !== "function") return;
+    aiBuildBtn.disabled = true;
+    try {
+      const { parsed, resData } = await window.generateSmartDraftFromPrompt(promptTxt);
+      restoreFromDraftSnapshot();
+      switchTab(1);
+      showToast(resData.message || `AI đã dựng lịch trình ${parsed.days} ngày cho ${parsed.people} người!`, "ok");
+    } catch (e) {
+      showToast(e.message || "Không thể tạo lịch trình từ câu lệnh AI.", "err");
+    } finally {
+      aiBuildBtn.disabled = false;
+    }
+  };
+
   // 1. Tự chọn điểm (Preview only — NO DB write)
   document.getElementById("btnAutoPick").onclick = async () => {
     try {
@@ -1083,7 +1191,8 @@ registerView("itineraries", async (arg = null) => {
       const res = await api("POST", "/api/itineraries/preview/auto-pick", {
         itinerary: collectHeader(),
         stops: draftStops,
-        soDiemNgay: Number(so || 3)
+        soDiemNgay: Number(so || 3),
+        ...readSmartOptParams()
       });
       draftStops = (res.stops || draftStops).map(sanitizeStopV9);
       draftQuangDuong = Number(res.quangDuong ?? draftQuangDuong);
@@ -1091,16 +1200,17 @@ registerView("itineraries", async (arg = null) => {
       if ((res.added || 0) > 0 || (res.stops || []).length) setDirty(true);
       switchTab(1);
       renderDraftTables();
-      showToast(res.message || "Đã gợi ý điểm đến trên bản nháp.", "ok");
+      showToast(res.message || "Đã gợi ý điểm đến thông minh trên bản nháp.", "ok");
     } catch (e) { showToast(e.message, "err"); }
   };
 
-  // 2. Tối ưu lịch trình (PREVIEW ONLY — NEVER SAVES TO DB!)
+  // 2. Tối ưu lịch trình (ALNS + Simulated Annealing — PREVIEW ONLY!)
   document.getElementById("btnOptimize").onclick = async () => {
     try {
       const res = await api("POST", "/api/itineraries/preview/optimize", {
         itinerary: collectHeader(),
-        stops: draftStops
+        stops: draftStops,
+        ...readSmartOptParams()
       });
       draftStops = (res.stops || draftStops).map(sanitizeStopV9);
       draftQuangDuong = Number(res.quangDuong ?? 0);
@@ -1109,7 +1219,7 @@ registerView("itineraries", async (arg = null) => {
       switchTab(1);
       renderDraftTables();
       showInfoDialog(
-        "Kết quả tối ưu hóa lộ trình (Xem trước — Chưa lưu)",
+        "Kết quả tối ưu hóa ALNS + Simulated Annealing (Xem trước — Chưa lưu)",
         res.message || `Đã tối ưu ${draftStops.length} điểm tham quan.\nTổng quãng đường: ${draftQuangDuong.toFixed(2)} km.\nTổng tiền vé: ${fmtMoney(computeTongTienVe())}\nTổng tiền DV đi kèm: ${fmtMoney(computeTongTienDVDK())}\nTổng chi phí dự kiến: ${fmtMoney(computeTongChiPhi())}.\nHãy bấm "Lưu lịch trình" nếu bạn muốn ghi vào hệ thống.`
       );
     } catch (e) { showToast(e.message, "err"); }
@@ -1262,6 +1372,18 @@ registerView("itineraries", async (arg = null) => {
   };
   document.getElementById("btnPrintCostEstimate").onclick = () => {
     openPrintReport("cost_estimate", curMa || "Bản nháp", {}, buildDraftPrintPayload("cost_estimate"));
+  };
+  document.getElementById("btnShareQrLT").onclick = () => {
+    const hdr = collectHeader();
+    const khObj = (lu.khachHang || []).find(k => k.MaKH === hdr.MaKH);
+    window.openShareQrModal?.(
+      { ...hdr, MaLT: curMa || "BanNhap", HoTenKH: khObj?.HoTen || khObj?.TenKH || "Du khách" },
+      draftStops.map(sanitizeStopV9)
+    );
+  };
+  document.getElementById("btnExportIcsLT").onclick = () => {
+    const hdr = collectHeader();
+    window.exportItineraryIcs?.({ ...hdr, MaLT: curMa || "BanNhap" }, draftStops.map(sanitizeStopV9));
   };
 
   await loadList();

@@ -1331,6 +1331,7 @@ async function renderDashboard() {
         ${bannerHtml}
         ${kpiHtml}
         ${analyticsHtml}
+        <div id="smartInsightsDashCard"></div>
         <div class="menu-grid">
           <div class="menu-card" style="border-top-color:#0B2545">
             <h3 class="menu-card-title">${ico("shield", 16)} QUẢN TRỊ HỆ THỐNG</h3>
@@ -1394,6 +1395,7 @@ async function renderDashboard() {
         ${bannerHtml}
         ${kpiHtml}
         ${analyticsHtml}
+        <div id="smartInsightsDashCard"></div>
         <div class="menu-grid-2">
           <div class="menu-card" style="border-top-color:#0284C7">
             <h3 class="menu-card-title">${ico("pin", 16)} ĐIỂM ĐẾN &amp; BẢN ĐỒ GIS</h3>
@@ -1582,10 +1584,58 @@ async function renderDashboard() {
   }
 
   renderShell({ title: "Bàn làm việc trung tâm", sub: "Tổng quan vận hành & phân tích du lịch TP. Nha Trang", showBack: false }, html);
+  if (s.isAdmin || s.isNV) {
+    loadSmartDashboardInsights();
+  }
 }
 registerView("dashboard", renderDashboard);
 
+async function loadSmartDashboardInsights() {
+  const host = document.getElementById("smartInsightsDashCard");
+  if (!host) return;
+  try {
+    const [ins, w] = await Promise.all([
+      api("GET", "/api/smart/insights").catch(() => null),
+      typeof window.getWeatherAdvisory === "function" ? window.getWeatherAdvisory().catch(() => null) : null
+    ]);
+    if (!document.getElementById("smartInsightsDashCard") || (!ins && !w)) return;
+    const hotspots = ins?.hotspots || [];
+    const combos = ins?.combos || [];
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayW = w?.days?.[todayIso] || Object.values(w?.days || {})[0] || null;
+    host.innerHTML = `
+      <div class="card" style="border-left:4px solid #0D9488;margin-bottom:14px">
+        <div class="card-title">
+          <span class="card-title-left">${ico("sparkles", 16)} PHÂN TÍCH THÔNG MINH (CẢNH BÁO GIỜ CAO ĐIỂM • THỜI TIẾT • COMBO)</span>
+          ${todayW ? `<span class="badge ${todayW.rainRisk >= 55 ? "badge-orange" : "badge-teal"}">${esc(todayW.tempMin)}–${esc(todayW.tempMax)}°C • Mưa ${todayW.rainProb}% (${esc(todayW.advisory)})</span>` : ""}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+          <div>
+            <div style="font-size:11.5px;font-weight:800;color:var(--navy-800);margin-bottom:6px">ĐIỂM NGHẼN GIỜ CAO ĐIỂM (SLIDING WINDOW)</div>
+            ${hotspots.length ? hotspots.slice(0, 4).map(h => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border:1px solid #E2E8F0;border-radius:7px;margin-bottom:5px;font-size:12px">
+                <div><b>${esc(h.TenDDDV)}</b> • <span style="color:#B45309;font-weight:700">${esc(h.hourWindow)}</span> (${h.tourCount} đoàn / ${h.tickets} vé)</div>
+                <span class="badge badge-teal">Dời sang ${esc(h.suggestedShift)}</span>
+              </div>`).join("") : `<div style="font-size:12px;color:var(--text-subtle)">Chưa phát hiện khung giờ nghẽn cục bộ.</div>`}
+          </div>
+          <div>
+            <div style="font-size:11.5px;font-weight:800;color:var(--navy-800);margin-bottom:6px">GỢI Ý COMBO DV ĐI KÈM ƯU TIÊN</div>
+            ${combos.slice(0, 4).map(c => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border:1px solid #E2E8F0;border-radius:7px;margin-bottom:5px;font-size:12px">
+                <div><b>${esc(c.TenDVDK)}</b> <span style="color:#64748B">(${esc(c.reason)})</span></div>
+                <span class="tabular" style="font-weight:700;color:#0D9488">${fmtMoney(c.ChiPhi)}</span>
+              </div>`).join("")}
+          </div>
+        </div>
+      </div>`;
+  } catch {}
+}
+
 async function bootApp() {
+  const shareTok = typeof window.location?.search === "string" ? new URLSearchParams(window.location.search).get("share") : "";
+  if (shareTok && typeof window.renderSharedTripLanding === "function" && window.renderSharedTripLanding(shareTok)) {
+    return;
+  }
   const s = await api("GET", "/api/session");
   state.session = s;
   if (s.loggedIn || s.isLoggedIn || s.role) {
