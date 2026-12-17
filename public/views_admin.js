@@ -343,36 +343,46 @@ registerView("accounts", async () => {
 // ============================================================================
 registerView("backup", async () => {
   let selectedPath = "";
+  let currentIsCloud = true;
+  const detectClientSource = () => {
+    try {
+      if (typeof isCapacitorShell === "function" && isCapacitorShell()) return "Android APK";
+      if (location.hostname === "127.0.0.1" || location.hostname === "localhost") return "Windows Desktop";
+    } catch {}
+    return "Web Browser";
+  };
+
   renderShell(
     {
       title: "Sao lưu & Khôi phục dữ liệu định kỳ",
-      sub: "Đảm bảo an toàn toàn bộ 11 bảng dữ liệu không gian & thuộc tính Dokkaebi Travel"
+      sub: "Lưu trữ & khôi phục snapshot toàn bộ bảng dữ liệu trong CSDL (Supabase / SQLite)"
     },
     `<div class="dash-container">
       <div class="kpi-row kpi-row-3">
         ${kpiCard("SỐ BẢN SAO LƯU", "0", "#0B2545", "#E0F2FE", "database")}
         ${kpiCard("BẢN GẦN NHẤT", "—", "#0D9488", "#F0FDFA", "clock")}
-        ${kpiCard("KIỂM TRA TOÀN VẸN", "PRAGMA 11 bảng", "#0284C7", "#F0F9FF", "shield")}
+        ${kpiCard("LƯU TRỮ CSDL", "Đang kiểm tra...", "#0284C7", "#F0F9FF", "shield")}
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span class="card-title-left">${ico("database", 16)} Danh sách các bản sao lưu (.db) trong thư mục Backup</span>
+          <span class="card-title-left">${ico("database", 16)} Danh sách bản sao lưu trong CSDL</span>
           <button class="btn btn-teal btn-sm" id="btnBkpNow">${ico("save", 14)} Sao lưu ngay</button>
         </div>
         <div class="field" style="margin-bottom:12px">
-          <label>Thư mục lưu trữ cục bộ</label>
+          <label>Kho lưu trữ sao lưu</label>
           <input id="bkpFolder" readonly />
         </div>
         <div class="table-wrap" style="max-height:380px">
           <table class="data-table">
-            <thead><tr><th>Tên tệp sao lưu</th><th>Thời gian tạo</th><th>Dung lượng</th><th>Đường dẫn đầy đủ</th></tr></thead>
+            <thead><tr><th>Tên bản sao lưu</th><th>Thời gian tạo</th><th>Quy mô &amp; Nguồn</th><th>Thao tác</th></tr></thead>
             <tbody id="bkpTbody"></tbody>
           </table>
         </div>
         <div class="action-row">
           <button class="btn btn-accent" id="btnRestoreSel">${ico("refresh", 15)} Phục hồi bản đã chọn</button>
           <button class="btn btn-blue" id="btnRestoreFile">${ico("upload", 15)} Phục hồi từ tệp khác...</button>
+          <input type="file" id="bkpFilePicker" accept=".json,application/json" style="display:none" />
         </div>
       </div>
     </div>`
@@ -380,43 +390,93 @@ registerView("backup", async () => {
 
   const loadList = async () => {
     const data = await api("GET", "/api/backups");
+    currentIsCloud = Boolean(data.isCloud || data.mode === "supabase");
     const files = Array.isArray(data.files) ? data.files : (Array.isArray(data.backups) ? data.backups : []);
-    document.getElementById("bkpFolder").value = data.folder || data.mode || "Backup cục bộ";
+    document.getElementById("bkpFolder").value = data.folder || data.mode || "Cloud Database (Supabase)";
     const kpiVals = document.querySelectorAll(".kpi-val");
     if (kpiVals[0]) kpiVals[0].textContent = String(files.length);
     if (kpiVals[1]) kpiVals[1].textContent = files[0]?.modified || "Chưa có";
+    if (kpiVals[2]) kpiVals[2].textContent = data.dbStatus || (currentIsCloud ? "Supabase 13 bảng" : "PRAGMA 11 bảng");
 
     const tb = document.getElementById("bkpTbody");
     tb.innerHTML = files.length === 0
-      ? `<tr><td colspan="4" style="text-align:center;color:var(--text-subtle);padding:20px">Chưa có bản sao lưu nào. Bấm "Sao lưu ngay" để tạo bản đầu tiên.</td></tr>`
+      ? `<tr><td colspan="4" style="text-align:center;color:var(--text-subtle);padding:20px">Chưa có bản sao lưu nào trong CSDL. Bấm "Sao lưu ngay" để lưu bản sao lưu đầu tiên vào database.</td></tr>`
       : files.map(f => `
           <tr data-path="${esc(f.path)}" class="${f.path === selectedPath ? "selected" : ""}">
-            <td><b>${esc(f.name)}</b></td>
+            <td><b>${esc(f.name)}</b><div style="font-size:11.5px;color:var(--text-subtle)">${esc(f.creator || "")}</div></td>
             <td class="tabular">${esc(f.modified)}</td>
-            <td><span class="badge badge-blue tabular">${esc(f.sizeKb)} KB</span></td>
-            <td style="font-size:12px;color:var(--text-subtle)">${esc(f.path)}</td>
+            <td>
+              <span class="badge badge-blue tabular">${esc(f.sizeKb)} KB</span>
+              ${f.totalRows ? `<span class="badge badge-teal tabular" style="margin-left:4px">${esc(f.totalRows)} dòng</span>` : ""}
+              ${f.source ? `<div style="font-size:11.5px;color:var(--text-subtle);margin-top:2px">${esc(f.source)}</div>` : ""}
+            </td>
+            <td style="white-space:nowrap">
+              ${currentIsCloud || String(f.path).startsWith("BKP_")
+                ? `<button type="button" class="btn btn-outline btn-xs bkp-dl-btn" data-id="${esc(f.path)}" title="Tải xuống bản sao lưu JSON">${ico("download", 13)} Tải</button>
+                   <button type="button" class="btn btn-ghost btn-xs bkp-del-btn" data-id="${esc(f.path)}" title="Xóa bản sao lưu" style="color:var(--danger)">${ico("trash", 13)}</button>`
+                : `<span style="font-size:11.5px;color:var(--text-subtle)">Tệp .db</span>`}
+            </td>
           </tr>`).join("");
     tb.querySelectorAll("tr[data-path]").forEach(tr => {
-      tr.onclick = () => {
+      tr.onclick = (ev) => {
+        if (ev.target.closest("button")) return;
         selectedPath = tr.dataset.path;
         tb.querySelectorAll("tr").forEach(x => x.classList.toggle("selected", x.dataset.path === selectedPath));
+      };
+    });
+    tb.querySelectorAll(".bkp-dl-btn").forEach(btn => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const id = btn.dataset.id;
+        try {
+          const headers = {};
+          const tok = typeof getAuthToken === "function" ? getAuthToken() : "";
+          if (tok) headers["X-Dkt-Token"] = tok;
+          const url = typeof resolveApiUrl === "function" ? resolveApiUrl(`/api/backups/export?id=${encodeURIComponent(id)}`) : `/api/backups/export?id=${encodeURIComponent(id)}`;
+          const resp = await fetch(url, { headers, credentials: "include" });
+          if (!resp.ok) throw new Error("Không tải được tệp sao lưu.");
+          const blob = await resp.blob();
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `${id}.json`;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+          showToast("Đã tải tệp sao lưu JSON về máy!", "ok");
+        } catch (e) { showToast(e.message, "err"); }
+      };
+    });
+    tb.querySelectorAll(".bkp-del-btn").forEach(btn => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const id = btn.dataset.id;
+        if (!confirm(`Xóa bản sao lưu [${id}] khỏi database?`)) return;
+        try {
+          const res = await api("DELETE", `/api/backups/${encodeURIComponent(id)}`);
+          if (selectedPath === id) selectedPath = "";
+          showToast(res.message || "Đã xóa bản sao lưu.", "ok");
+          await loadList();
+        } catch (e) { showToast(e.message, "err"); }
       };
     });
   };
 
   document.getElementById("btnBkpNow").onclick = async () => {
+    const btn = document.getElementById("btnBkpNow");
+    btn.disabled = true;
     try {
-      const res = await api("POST", "/api/backup");
+      const res = await api("POST", "/api/backup", { source: detectClientSource() });
       showToast(res.message, "ok");
       await loadList();
     } catch (e) { showToast(e.message, "err"); }
+    finally { btn.disabled = false; }
   };
 
   document.getElementById("btnRestoreSel").onclick = async () => {
     if (!selectedPath) { showToast("Vui lòng chọn một bản sao lưu trong danh sách!", "err"); return; }
-    if (!confirm("Xác nhận phục hồi dữ liệu từ bản sao lưu này?\n(Hệ thống sẽ tạo bản dự phòng trước khi ghi đè.)")) return;
+    if (!confirm("Xác nhận phục hồi dữ liệu từ bản sao lưu này?\n(Hệ thống sẽ tự động tạo 1 bản dự phòng Pre-Restore trong database trước khi ghi đè.)")) return;
     try {
-      const res = await api("POST", "/api/restore", { path: selectedPath });
+      const res = await api("POST", "/api/restore", { path: selectedPath, id: selectedPath });
       await refreshLookups();
       invalidateGisCache();
       showToast(res.message, "ok");
@@ -424,17 +484,38 @@ registerView("backup", async () => {
     } catch (e) { showToast(e.message, "err"); }
   };
 
-  document.getElementById("btnRestoreFile").onclick = async () => {
+  const fileInput = document.getElementById("bkpFilePicker");
+  fileInput.onchange = async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!f) return;
     try {
-      const picked = await api("POST", "/api/native/pick-backup");
-      if (!picked.path) return;
-      if (!confirm("Phục hồi CSDL từ tệp:\n" + picked.path + "?")) return;
-      const res = await api("POST", "/api/restore", { path: picked.path });
+      const raw = await f.text();
+      const snapshot = JSON.parse(raw);
+      if (!confirm(`Xác nhận phục hồi toàn bộ CSDL từ tệp:\n${f.name}?\n(Sẽ tự động tạo bản dự phòng Pre-Restore trước khi nạp lại.)`)) return;
+      const res = await api("POST", "/api/restore", { snapshot, filename: f.name });
       await refreshLookups();
       invalidateGisCache();
       showToast(res.message, "ok");
       await loadList();
-    } catch (e) { showToast(e.message, "err"); }
+    } catch (e) { showToast(e.message || "Tệp sao lưu JSON không hợp lệ!", "err"); }
+  };
+
+  document.getElementById("btnRestoreFile").onclick = async () => {
+    if (!currentIsCloud && location.hostname === "127.0.0.1" && !(typeof isCapacitorShell === "function" && isCapacitorShell())) {
+      try {
+        const picked = await api("POST", "/api/native/pick-backup");
+        if (!picked.path) return;
+        if (!confirm("Phục hồi CSDL từ tệp:\n" + picked.path + "?")) return;
+        const res = await api("POST", "/api/restore", { path: picked.path });
+        await refreshLookups();
+        invalidateGisCache();
+        showToast(res.message, "ok");
+        await loadList();
+        return;
+      } catch {}
+    }
+    fileInput.click();
   };
 
   await loadList();

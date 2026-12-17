@@ -68,7 +68,8 @@ const DYNAMIC_CACHE_TABLES = new Set([
 const CACHE_TTL_MS = 300_000;
 const DYNAMIC_CACHE_TTL_MS = 30_000;
 
-function getCacheTtl(table) {
+function getCacheTtl(table, isCloud = false) {
+  if (isCloud) return 0; // Serverless lambdas must never serve stale cross-lambda cached rows
   if (CACHE_TABLES.has(table)) return CACHE_TTL_MS;
   if (DYNAMIC_CACHE_TABLES.has(table)) return DYNAMIC_CACHE_TTL_MS;
   return 0;
@@ -78,6 +79,7 @@ class SupabaseAdapter {
   constructor() {
     this.baseUrl = process.env.SUPABASE_URL.replace(/\/+$/, "");
     this.key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    this.kind = "supabase";
     this.isCloud = true;
     this._cache = new Map();
   }
@@ -123,7 +125,7 @@ class SupabaseAdapter {
 
   async selectAll(table, orderCol = null) {
     const cacheKey = `${table}:${orderCol || ""}`;
-    const ttl = getCacheTtl(table);
+    const ttl = getCacheTtl(table, true);
     if (ttl > 0) {
       const hit = this._cache.get(cacheKey);
       if (hit && Date.now() - hit.ts < ttl) return hit.rows;
@@ -132,6 +134,13 @@ class SupabaseAdapter {
     const rows = (await this.req("GET", q)) || [];
     if (ttl > 0) this._cache.set(cacheKey, { ts: Date.now(), rows });
     return rows;
+  }
+
+  async selectCols(table, cols = ["*"], orderCol = null, desc = false, limit = 50) {
+    const sel = cols.map((c) => encodeURIComponent(c)).join(",");
+    const ord = orderCol ? `&order=${encodeURIComponent(orderCol)}.${desc ? "desc" : "asc"}` : "";
+    const lim = limit ? `&limit=${limit}` : "";
+    return (await this.req("GET", `${table}?select=${sel}${ord}${lim}`)) || [];
   }
 
   async selectWhere(table, filters = {}, orderCol = null) {
@@ -175,10 +184,27 @@ class SupabaseAdapter {
     await this.req("DELETE", `${table}?${parts.join("&")}`, null, { Prefer: "return=minimal" });
     return true;
   }
+
+  async clearTable(table, notNullCol) {
+    this.invalidateCache(table);
+    await this.req("DELETE", `${table}?${encodeURIComponent(notNullCol)}=not.is.null`, null, { Prefer: "return=minimal" });
+    return true;
+  }
+
+  async insertMany(table, rows = []) {
+    this.invalidateCache(table);
+    if (!rows.length) return [];
+    const CHUNK = 400;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      await this.req("POST", table, rows.slice(i, i + CHUNK), { Prefer: "return=minimal" });
+    }
+    return rows;
+  }
 }
 
 class LocalSqliteAdapter {
   constructor() {
+    this.kind = "sqlite";
     this.isCloud = false;
     this._db = null;
     this._cache = new Map();
@@ -306,6 +332,57 @@ class LocalSqliteAdapter {
     } catch (e) {
       throw new ApiError(friendlyPgOrSqliteError(e.message), 400);
     }
+  }
+
+  async selectCols(table, cols = ["*"], orderCol = null, desc = false, limit = 50) {
+    const d = await this.db();
+    const sel = cols.map((c) => (c === "*" ? "*" : `"${c}"`)).join(", ");
+    const ord = orderCol ? ` ORDER BY "${orderCol}" ${desc ? "DESC" : "ASC"}` : "";
+    const lim = limit ? ` LIMIT ${Number(limit)}` : "";
+    return d.prepare(`SELECT ${sel} FROM "${table}"${ord}${lim}`).all();
+  }
+
+  async clearTable(table) {
+    this.invalidateCache(table);
+    const d = await this.db();
+    d.prepare(`DELETE FROM "${table}"`).run();
+    return true;
+  }
+
+  async insertMany(table, rows = []) {
+    if (!rows.length) return [];
+    this.invalidateCache(table);
+    const d = await this.db();
+    const keys = Object.keys(rows[0]);
+    const cols = keys.map((k) => `"${k}"`).join(", ");
+    const qs = keys.map(() => "?").join(", ");
+    const stmt = d.prepare(`INSERT INTO "${table}" (${cols}) VALUES (${qs})`);
+    try {
+      d.exec("BEGIN");
+      for (const r of rows) {
+        stmt.run(...keys.map((k) => r[k]));
+      }
+      d.exec("COMMIT");
+      return rows;
+    } catch (e) {
+      try { d.exec("ROLLBACK"); } catch {}
+      throw new ApiError(friendlyPgOrSqliteError(e.message), 400);
+    }
+  }
+
+  async ensureBackupTable() {
+    const d = await this.db();
+    d.exec(`CREATE TABLE IF NOT EXISTS "sys_SaoLuu" (
+      "MaSaoLuu" TEXT PRIMARY KEY,
+      "TenBanSao" TEXT NOT NULL,
+      "NguoiTao" TEXT NOT NULL DEFAULT '',
+      "Nguon" TEXT NOT NULL DEFAULT 'SQLite',
+      "TongBang" INTEGER NOT NULL DEFAULT 13,
+      "TongBanGhi" INTEGER NOT NULL DEFAULT 0,
+      "KichThuocBytes" INTEGER NOT NULL DEFAULT 0,
+      "DuLieuJson" TEXT NOT NULL,
+      "NgayTao" TEXT NOT NULL
+    )`);
   }
 }
 

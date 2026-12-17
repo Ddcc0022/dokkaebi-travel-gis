@@ -32,6 +32,13 @@ import {
 } from "./_algorithms.mjs";
 import * as svc from "./_service.mjs";
 import { getGeminiStatus, runHybridGeminiAssist } from "./_gemini.mjs";
+import {
+  createDatabaseBackup,
+  deleteDatabaseBackup,
+  exportDatabaseBackup,
+  listDatabaseBackups,
+  restoreDatabaseBackup,
+} from "./_backup.mjs";
 
 const WEATHER_CACHE = new Map();
 async function fetchNhaTrangWeather(fromIso, toIso) {
@@ -227,25 +234,33 @@ export default async function handler(req, res) {
     }
     if (path === "/api/backups" && method === "GET") {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xem danh sách sao lưu.", 403);
-      return reply(200, {
-        ok: true,
-        data: {
-          mode: db.kind || "sqlite",
-          folder: db.kind === "supabase" ? "Cloud Supabase (Vercel)" : "Backup cục bộ",
-          files: [],
-          backups: [],
-          message: "Hệ thống đám mây tự động sao lưu định kỳ dữ liệu và nhật ký giao dịch.",
-        },
-      });
+      return reply(200, { ok: true, data: await listDatabaseBackups(db) });
     }
-    if ((path === "/api/backup" || path === "/api/restore") && method === "POST") {
-      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được thực hiện thao tác sao lưu.", 403);
-      return reply(200, {
-        ok: true,
-        data: {
-          message: "Hệ thống đám mây đã đồng bộ điểm khôi phục dữ liệu tự động.",
-        },
+    if (path === "/api/backups/export" && method === "GET") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được tải bản sao lưu.", 403);
+      const id = qGet(q, "id") || qGet(q, "path");
+      const exp = await exportDatabaseBackup(db, id);
+      res.writeHead(200, {
+        "Content-Type": exp.mime,
+        "Content-Disposition": `attachment; filename="${exp.filename}"`,
+        "Cache-Control": "no-store",
+        ...(res._corsHeaders || {}),
       });
+      return res.end(exp.content);
+    }
+    if (path.startsWith("/api/backups/") && method === "DELETE") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa bản sao lưu.", 403);
+      const id = decodeURIComponent(path.slice("/api/backups/".length));
+      return reply(200, { ok: true, data: await deleteDatabaseBackup(db, id) });
+    }
+    if (path === "/api/backup" && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được thực hiện sao lưu.", 403);
+      const src = sVal(body, "source") || ((req.headers["user-agent"] || "").includes("Android") ? "Android APK" : "Cloud Web / App");
+      return reply(200, { ok: true, data: await createDatabaseBackup(db, sess, { source: src }) });
+    }
+    if (path === "/api/restore" && method === "POST") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được phục hồi dữ liệu.", 403);
+      return reply(200, { ok: true, data: await restoreDatabaseBackup(db, sess, body) });
     }
     if (path === "/api/dashboard" && method === "GET") {
       return reply(200, { ok: true, data: await svc.getDashboard(db, sess) });

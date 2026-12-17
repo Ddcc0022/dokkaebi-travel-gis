@@ -161,10 +161,7 @@ namespace DokkaebiApp
 
         private static bool IsLocalOnlyApiPath(string path)
         {
-            return path.StartsWith("/api/native/", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(path, "/api/backups", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(path, "/api/backup", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(path, "/api/restore", StringComparison.OrdinalIgnoreCase);
+            return path.StartsWith("/api/native/", StringComparison.OrdinalIgnoreCase);
         }
 
         private void TrySyncCloudAuthResponse(string rawPath, int statusCode, byte[] outBytes)
@@ -211,7 +208,10 @@ namespace DokkaebiApp
                 string target = _cloudBaseUrl + (ctx.Request.RawUrl ?? rawPath);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(target);
                 req.Method = method;
-                int timeoutMs = rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ? 18000 : 4500;
+                int timeoutMs = (rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ||
+                                 rawPath.StartsWith("/api/backup", StringComparison.OrdinalIgnoreCase) ||
+                                 rawPath.StartsWith("/api/restore", StringComparison.OrdinalIgnoreCase))
+                                 ? 25000 : 6000;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.KeepAlive = true;
