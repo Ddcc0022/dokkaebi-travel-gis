@@ -562,6 +562,8 @@ export default async function handler(req, res) {
       const optOpts = {
         transportMode: sVal(body, "transportMode") || "car",
         pacing: sVal(body, "pacing") || "balanced",
+        timeOfDay: sVal(body, "timeOfDay") || "morning",
+        minBudget: toNum(body.minBudget ?? hdr.minBudget, 0),
         maxBudget: toNum(body.maxBudget ?? hdr.maxBudget, 0),
         preferMealsInWindow: body.preferMealsInWindow !== false,
         weatherByDate: body.weatherByDate && typeof body.weatherByDate === "object" ? body.weatherByDate : null,
@@ -574,6 +576,12 @@ export default async function handler(req, res) {
           soLuongVe: pick(body, "soLuongVe", "SoLuongVeDDDV") ?? 1,
           MaLoaiDDDV: sVal(body, "MaLoaiDDDV", "loai"),
           categories: body.categories,
+          excludedCategories: body.excludedCategories,
+          pinnedIds: body.pinnedIds,
+          excludedIds: body.excludedIds,
+          wantedServiceTypes: body.wantedServiceTypes,
+          avoidOutdoor: Boolean(body.avoidOutdoor),
+          persona: sVal(body, "persona") || "",
           preferenceText: sVal(body, "preferenceText", "prompt"),
         });
       } else if (path.endsWith("/recalc")) {

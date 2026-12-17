@@ -445,6 +445,12 @@ function simulateDay(orderedStops, destById, startLat, startLng, startClock = 48
   return { totalKm: roundN(totalKm, 2), violations, overshootMin, mealPenalty, objective, schedule };
 }
 
+function getDayStartMin(opts = {}) {
+  if (opts.timeOfDay === "afternoon") return 810; // 13:30
+  if (opts.timeOfDay === "evening") return 1050; // 17:30
+  return 480; // 08:00
+}
+
 function evalSolution(dayBuckets, destById, startLat, startLng, header, opts) {
   const sims = [];
   let totalKm = 0;
@@ -455,11 +461,12 @@ function evalSolution(dayBuckets, destById, startLat, startLng, header, opts) {
   let balancePenalty = 0;
   const counts = [];
   const wMap = opts.weatherByDate || {};
+  const dayStartMin = getDayStartMin(opts);
 
   for (let d = 0; d < dayBuckets.length; d++) {
     const b = dayBuckets[d];
     counts.push(b.length);
-    const sim = simulateDay(b, destById, startLat, startLng, 480, opts);
+    const sim = simulateDay(b, destById, startLat, startLng, dayStartMin, opts);
     sims.push(sim);
     totalKm += sim.totalKm;
     violations += sim.violations;
@@ -663,17 +670,18 @@ function alnsRefine(initBuckets, destById, startLat, startLng, header, opts) {
   }
 
   // Final Intra-Day 2-opt + Or-Opt local polish
+  const polishStart = getDayStartMin(opts);
   for (let d = 0; d < nDays; d++) {
     const b = best[d];
     if (b.length >= 3) {
-      let curSim = simulateDay(b, destById, startLat, startLng, 480, opts);
+      let curSim = simulateDay(b, destById, startLat, startLng, polishStart, opts);
       let improved = true;
       while (improved) {
         improved = false;
         for (let i = 0; i < b.length - 1; i++) {
           for (let j = i + 1; j < b.length; j++) {
             const candidate = [...b.slice(0, i), ...b.slice(i, j + 1).reverse(), ...b.slice(j + 1)];
-            const simNew = simulateDay(candidate, destById, startLat, startLng, 480, opts);
+            const simNew = simulateDay(candidate, destById, startLat, startLng, polishStart, opts);
             if (simNew.objective + 0.03 < curSim.objective) {
               b.splice(0, b.length, ...candidate);
               curSim = simNew;
@@ -703,7 +711,7 @@ export function optimizeDraftItinerary(header, rawStops, destById, partnerById, 
   const startLng = 109.1943;
   const speed = getEffectiveSpeed(TRANSPORT_SPEEDS[opts.transportMode] || opts.speedKmh || 28);
   const bufferMin = toNum(PACING_BUFFERS[opts.pacing] ?? opts.bufferMin, 10);
-  const dayStartMin = 480; // 08:00
+  const dayStartMin = getDayStartMin(opts);
   const dayEndMin = 1320; // 22:00
   const remaining = [...stops];
   let dayBuckets = Array.from({ length: nDays }, () => []);
@@ -849,32 +857,65 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
   const soDiemNgay = Math.max(1, Math.min(6, parseInt(opts.soDiemNgay ?? 3, 10) || 3));
   const desired = Math.min(destinations.length, Math.max(2, soDiemNgay * nDays));
   const tickets = Math.max(1, parseInt(opts.soLuongVe ?? 1, 10) || 1);
+  const minBudget = toNum(opts.minBudget, 0);
   const maxBudget = toNum(opts.maxBudget, 0);
-  const cats = Array.isArray(opts.categories) && opts.categories.length
-    ? new Set(opts.categories.map((x) => String(x).trim()))
-    : opts.MaLoaiDDDV
-      ? new Set([String(opts.MaLoaiDDDV).trim()])
-      : null;
+  const excludedCats = new Set(Array.isArray(opts.excludedCategories) ? opts.excludedCategories.map(String) : []);
+  const excludedIds = new Set(Array.isArray(opts.excludedIds) ? opts.excludedIds.map(String) : []);
+  const pinnedIds = Array.isArray(opts.pinnedIds)
+    ? opts.pinnedIds.map(String).filter((id) => destById[id] && !excludedIds.has(id))
+    : [];
+  const wantedCatList = Array.isArray(opts.categories) && opts.categories.length
+    ? opts.categories.map((x) => String(x).trim()).filter((c) => c && !excludedCats.has(c))
+    : opts.MaLoaiDDDV && !excludedCats.has(String(opts.MaLoaiDDDV).trim())
+      ? [String(opts.MaLoaiDDDV).trim()]
+      : [];
+  const cats = wantedCatList.length ? new Set(wantedCatList) : null;
+  const avoidOutdoor = Boolean(opts.avoidOutdoor);
+  const wantedServiceTypes = Array.isArray(opts.wantedServiceTypes) ? opts.wantedServiceTypes.map(String) : [];
   const kwText = String(opts.preferenceText || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d")
     .toLowerCase();
 
-  const existing = rawStops.map((x) => ({ ...x })).filter((x) => destById[x.MaDDDV]);
+  const existing = rawStops.map((x) => ({ ...x })).filter((x) => destById[x.MaDDDV] && !excludedIds.has(x.MaDDDV));
   const usedIds = new Set(existing.map((x) => x.MaDDDV));
-  let curSpend = existing.reduce((s, x) => s + toNum(destById[x.MaDDDV]?.GiaVe, 0) * Math.max(1, parseInt(x.SoLuongVeDDDV, 10) || tickets), 0);
+  let curSpend = existing.reduce((s, x) => {
+    const tCost = toNum(destById[x.MaDDDV]?.GiaVe, 0) * Math.max(1, parseInt(x.SoLuongVeDDDV, 10) || tickets);
+    const dCost = (Array.isArray(x.dvDiKems) ? x.dvDiKems : []).reduce((a, dv) => a + toNum(partnerById[dv.MaDVDK]?.ChiPhi, 0) * Math.max(1, parseInt(dv.SoLuongDVDK, 10) || 1), 0);
+    return s + tCost + dCost;
+  }, 0);
   const catCounts = new Map();
   existing.forEach((x) => {
     const c = destById[x.MaDDDV]?.MaLoaiDDDV || "";
     catCounts.set(c, (catCounts.get(c) || 0) + 1);
   });
 
-  // Multi-criteria Knapsack + Diversity Entropy selection
+  // 1. Honor pinned destinations explicitly named by the user first
   const extra = [];
-  const candidates = destinations.filter((d) => !usedIds.has(d.MaDDDV) && (!cats || cats.has(d.MaLoaiDDDV)));
-  const pool = candidates.length ? candidates : destinations.filter((d) => !usedIds.has(d.MaDDDV));
-  const remainingPool = [...pool];
+  for (const pid of pinnedIds) {
+    if (usedIds.has(pid)) continue;
+    const d = destById[pid];
+    const stopCost = toNum(d?.GiaVe, 0) * tickets;
+    if (maxBudget > 0 && curSpend + stopCost > maxBudget && (existing.length + extra.length) >= 2) continue;
+    usedIds.add(pid);
+    curSpend += stopCost;
+    catCounts.set(d.MaLoaiDDDV || "", (catCounts.get(d.MaLoaiDDDV || "") || 0) + 1);
+    extra.push({ MaDDDV: pid, SoLuongVeDDDV: tickets, dvDiKems: [] });
+  }
+
+  // 2. Build exclusion-safe candidate pool (multi-category prioritized, then general fallback)
+  const baseEligible = destinations.filter((d) => {
+    if (usedIds.has(d.MaDDDV) || excludedIds.has(d.MaDDDV) || excludedCats.has(d.MaLoaiDDDV)) return false;
+    if (avoidOutdoor) {
+      const dom = classifyDestDomain(d);
+      if (dom.isOutdoorSea && !dom.isIndoorCapable) return false;
+    }
+    return true;
+  });
+  const matchedPool = cats ? baseEligible.filter((d) => cats.has(d.MaLoaiDDDV)) : baseEligible;
+  const fallbackPool = cats ? baseEligible.filter((d) => !cats.has(d.MaLoaiDDDV)) : [];
+  const remainingPool = matchedPool.length >= Math.min(desired, 2) ? [...matchedPool] : [...matchedPool, ...fallbackPool];
 
   while (existing.length + extra.length < desired && remainingPool.length) {
     const refPoints = [...existing, ...extra].map((x) => destById[x.MaDDDV]).filter(Boolean);
@@ -890,11 +931,18 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
         continue;
       }
       const distCen = haversineKm(cenLat, cenLng, toNum(d.ViDo, 12.2451), toNum(d.KinhDo, 109.1943));
-      const divBonus = 1 / (1 + (catCounts.get(d.MaLoaiDDDV || "") || 0));
+      const cCount = catCounts.get(d.MaLoaiDDDV || "") || 0;
+      const missingWantedBonus = (cats && cats.has(d.MaLoaiDDDV) && cCount === 0) ? 6.0 : 0;
+      const divBonus = (1 / (1 + cCount)) * (cats && cats.has(d.MaLoaiDDDV) ? 3.2 : 2.0);
       const normName = `${d.TenDDDV || ""} ${d.TenLoaiDDDV || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").toLowerCase();
-      const kwBonus = kwText && kwText.split(/\s+/).some((w) => w.length >= 3 && normName.includes(w)) ? 2.5 : 0;
-      const budgetScore = maxBudget > 0 ? Math.max(0, 1.5 - stopCost / Math.max(100000, maxBudget)) : 0.4;
-      const util = divBonus * 2.2 + kwBonus + budgetScore + 1.4 / (1 + distCen * 0.25);
+      const kwBonus = kwText && kwText.split(/\s+/).some((w) => w.length >= 3 && normName.includes(w)) ? 2.2 : 0;
+      let budgetScore = 0.4;
+      if (minBudget > 0 && curSpend < minBudget * 0.7 && stopCost > 0) {
+        budgetScore = 1.3;
+      } else if (maxBudget > 0) {
+        budgetScore = Math.max(0, 1.5 - stopCost / Math.max(100000, maxBudget));
+      }
+      const util = missingWantedBonus + divBonus + kwBonus + budgetScore + 1.4 / (1 + distCen * 0.25);
       if (util > bestUtil) {
         bestUtil = util;
         bestIdx = i;
@@ -904,10 +952,83 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
     const picked = remainingPool.splice(bestIdx, 1)[0];
     curSpend += toNum(picked.GiaVe, 0) * tickets;
     catCounts.set(picked.MaLoaiDDDV || "", (catCounts.get(picked.MaLoaiDDDV || "") || 0) + 1);
-    extra.push({ MaDDDV: picked.MaDDDV, SoLuongVeDDDV: tickets });
+    extra.push({ MaDDDV: picked.MaDDDV, SoLuongVeDDDV: tickets, dvDiKems: [] });
   }
 
+  // 3. Smart Accompanying Services (DVDiKem) Knapsack matching wanted services & budget range [minBudget, maxBudget]
   const combined = [...existing, ...extra];
+  const partnersList = Object.values(partnerById || {});
+  if (combined.length && partnersList.length) {
+    const usedDvIds = new Set();
+    for (const st of combined) {
+      if (Array.isArray(st.dvDiKems)) st.dvDiKems.forEach((x) => usedDvIds.add(x.MaDVDK));
+    }
+    const normStr = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").toLowerCase();
+
+    // Score (stop, partner) pairs
+    const tryAttachService = (matchFn) => {
+      let bestPair = null;
+      let bestSc = -Infinity;
+      for (const st of combined) {
+        const dd = destById[st.MaDDDV];
+        if (!dd) continue;
+        const stDv = Array.isArray(st.dvDiKems) ? st.dvDiKems : (st.dvDiKems = []);
+        if (stDv.length >= 2) continue;
+        for (const p of partnersList) {
+          if (usedDvIds.has(p.MaDVDK)) continue;
+          const cost = toNum(p.ChiPhi, 0);
+          if (cost <= 0) continue;
+          if (maxBudget > 0 && curSpend + cost > maxBudget) continue;
+          const sc = matchFn(st, dd, p, cost);
+          if (sc > bestSc) {
+            bestSc = sc;
+            bestPair = { st, p, cost };
+          }
+        }
+      }
+      if (bestPair && bestSc > 0) {
+        const stDv = bestPair.st.dvDiKems || (bestPair.st.dvDiKems = []);
+        stDv.push({ MaDVDK: bestPair.p.MaDVDK, SoLuongDVDK: 1 });
+        usedDvIds.add(bestPair.p.MaDVDK);
+        curSpend += bestPair.cost;
+        return true;
+      }
+      return false;
+    };
+
+    // Pass 3a: Explicitly requested services ("thuê xe", "cano", "đặt bàn", "spa", "hdv")
+    for (const wType of wantedServiceTypes) {
+      const wn = normStr(wType);
+      tryAttachService((st, dd, p) => {
+        const pt = normStr(`${p.TenLoaiDVDK || ""} ${p.TenDVDK || ""}`);
+        if (!pt.includes(wn) && !wn.split(/\s+/).every((k) => pt.includes(k))) return -1;
+        return (p.MaXP && p.MaXP === dd.MaXP ? 10 : 5) - toNum(p.ChiPhi, 0) / 1000000;
+      });
+    }
+
+    // Pass 3b: Fill up toward minBudget (without exceeding maxBudget!) when user gave a budget range ("từ 1,5tr đến 2tr")
+    if (minBudget > 0) {
+      let guard = 0;
+      while (curSpend < minBudget && guard < 8) {
+        guard++;
+        const gap = (maxBudget > 0 ? maxBudget : minBudget) - curSpend;
+        const added = tryAttachService((st, dd, p, cost) => {
+          if (maxBudget > 0 && curSpend + cost > maxBudget) return -1;
+          const sameWard = p.MaXP && p.MaXP === dd.MaXP ? 4 : 0;
+          const lt = normStr(p.TenLoaiDVDK || "");
+          let catFit = 1;
+          if (dd.MaLoaiDDDV === "AT" && lt.includes("nha hang")) catFit = 5;
+          else if (dd.MaLoaiDDDV === "BD" && (lt.includes("tour") || lt.includes("cano"))) catFit = 5;
+          else if (dd.MaLoaiDDDV === "TB" && lt.includes("spa")) catFit = 5;
+          else if (lt.includes("xe") || lt.includes("huong dan")) catFit = 3;
+          const closeness = cost <= gap ? 4 - Math.abs((minBudget - curSpend) - cost) / Math.max(200000, minBudget) : 0.1;
+          return sameWard + catFit + Math.max(0.2, closeness);
+        });
+        if (!added) break;
+      }
+    }
+  }
+
   const res = optimizeDraftItinerary(header, combined, destById, partnerById, opts);
   res.added = extra.length;
   return res;

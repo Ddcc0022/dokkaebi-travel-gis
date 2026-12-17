@@ -562,14 +562,16 @@
 
     if (!norm) return buildGreeting(key, label, s, curView);
 
-    // Smart Prompt-to-Itinerary check when user specifies days / people / budget / preferences
+    // Smart Prompt-to-Itinerary check when user specifies budget / preferences / dates / places
+    const normMoney = norm.replace(/(\d)\s*,\s*(\d)/g, "$1.$2");
     const hasTripIntent = /(lich trinh|tour|chuyen di|ke hoach|tao|lap|dang ky)/.test(norm);
     const slotCueCount = [
-      /\b\d+\s*(ngay|n\b|hom)/.test(norm),
-      /\b(\d+\s*(nguoi|khach|ve)|cap doi|gia dinh)\b/.test(norm),
-      /\b(\d+(?:[.,]\d+)?\s*(trieu|tr\d|k\b|nghin)|ngan sach)\b/.test(norm),
+      /\b(\d+\s*(ngay|n\b|hom)|cuoi tuan|hom nay|ngay mai|nua ngay|buoi (sang|chieu|toi))\b/.test(norm),
+      /\b(\d+\s*(nguoi|khach|ve|ban)|cap doi|gia dinh|mot minh|nhom ban)\b/.test(norm),
+      /\b(\d+(?:\.\d+)?\s*(trieu|tr\b|k\b|nghin)|ruoi|nua trieu|kinh phi|ngan sach|tam\s+\d|duoi\s+\d|tu\s+\d+.*den\s+\d+|tiet kiem|gia re)\b/.test(normMoney),
       /\b(xe may|o to|taxi|grab|di bo)\b/.test(norm),
-      /\b(tam bun|hai san|bien dao|thu gian|van hoa)\b/.test(norm)
+      /\b(nha hang|an uong|am thuc|hai san|tam bun|spa|bien dao|tam bien|thu gian|van hoa|di tich|vui choi|giai tri|mua sam|cho dam|thap ba|ponagar|hon mun|hon tam|vinwonders|bao tang)\b/.test(norm),
+      /\b(khong|tranh|bo qua|ngai)\s+\w+/.test(norm)
     ].filter(Boolean).length;
 
     if ((hasTripIntent && slotCueCount >= 1) || slotCueCount >= 2) {
@@ -585,12 +587,20 @@
       if (typeof window.parseItineraryPrompt === "function") {
         const parsed = window.parseItineraryPrompt(rawText, state.lookups || {});
         const modeTxt = parsed.transportMode === "motorbike" ? "Xe máy" : parsed.transportMode === "taxi" ? "Taxi" : parsed.transportMode === "walk" ? "Đi bộ" : "Ô tô";
-        const budgetTxt = parsed.maxBudget > 0 ? `${fmtMoney(parsed.maxBudget)}` : "Linh hoạt";
+        let budgetTxt = "Linh hoạt";
+        if (parsed.minBudget > 0 && parsed.maxBudget > parsed.minBudget && parsed.budgetMode === "range") {
+          budgetTxt = `Từ ${fmtMoney(parsed.minBudget)} → ${fmtMoney(parsed.maxBudget)}`;
+        } else if (parsed.maxBudget > 0) {
+          budgetTxt = parsed.budgetMode === "approx" ? `Khoảng ${fmtMoney(parsed.maxBudget)} (${fmtMoney(parsed.minBudget)}–${fmtMoney(parsed.maxBudget)})` : `Tối đa ${fmtMoney(parsed.maxBudget)}`;
+        }
+        const desireLine = parsed.desireLabels?.length ? `\n• **Mong muốn ưu tiên**: ${parsed.desireLabels.join(", ")}` : "";
+        const exclLine = parsed.excludeLabels?.length ? `\n• **Loại trừ / Tránh**: ${parsed.excludeLabels.join(", ")}` : "";
+        const todTxt = parsed.timeOfDay === "afternoon" ? " (chiều)" : parsed.timeOfDay === "evening" ? " (tối)" : "";
         return {
           text: `Tôi đã phân tích yêu cầu của bạn bằng **AI NLP + Tối ưu ALNS**:\n` +
-            `• **Thời gian**: ${parsed.days} ngày (${parsed.NgayBD} → ${parsed.NgayKT})\n` +
+            `• **Thời gian**: ${parsed.days} ngày${todTxt} (${parsed.NgayBD} → ${parsed.NgayKT})\n` +
             `• **Số lượng**: ${parsed.people} vé/người • **Phương tiện**: ${modeTxt}\n` +
-            `• **Trần ngân sách**: ${budgetTxt}\n` +
+            `• **Ngân sách**: ${budgetTxt}${desireLine}${exclLine}\n` +
             `Bấm nút bên dưới để AI chọn điểm và dựng sẵn lộ trình ngay!`,
           actions: [
             {

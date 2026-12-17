@@ -6,6 +6,7 @@
 
   function normVnText(str) {
     return String(str || "")
+      .replace(/(\d)\s*,\s*(\d)/g, "$1.$2") // preserve decimals like "1,5 triệu" -> "1.5 triệu"
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .replace(/đ/g, "d")
@@ -14,6 +15,18 @@
       .replace(/[^\w\s./-]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function expandMoneyToken(numStr, unitStr, tailFrac = "") {
+    const base = parseFloat(String(numStr || "0").replace(",", ".")) || 0;
+    const u = String(unitStr || "").toLowerCase();
+    if (/^tr/.test(u)) {
+      const frac = tailFrac ? parseFloat(`0.${tailFrac}`) : 0;
+      return Math.round((base + frac) * 1000000);
+    }
+    if (/^(k|nghin|ngan)/.test(u)) return Math.round(base * 1000);
+    if (base >= 100000) return Math.round(base);
+    return Math.round(base * 1000000);
   }
 
   // Character 3-Gram Cosine Similarity for fuzzy Vietnamese destination/category matching
@@ -44,118 +57,292 @@
   // ============================================================================
   // 1. VIETNAMESE NLP SLOT-FILLING -> PROMPT-TO-ITINERARY COMPILER
   // ============================================================================
-  function parseItineraryPrompt(rawPrompt, lookups = {}) {
-    const norm = normVnText(rawPrompt);
-    const tomorrow = new Date(Date.now() + 86400000);
+  function parseItineraryPrompt(rawPrompt, lookupsArg = {}) {
+    const lookups = lookupsArg || {};
+    let norm = normVnText(rawPrompt)
+      .replace(/\bnua trieu\b/g, "0.5 trieu")
+      .replace(/\b(\d+(?:\.\d+)?)\s*trieu\s*ruoi\b/g, (_, n) => `${parseFloat(n) + 0.5} trieu`)
+      .replace(/\b(\d+)\s*ngay\s*ruoi\b/g, (_, n) => `${parseInt(n, 10) + 1} ngay`)
+      .replace(/\b(\d+)\s*tr\s*(\d+)\b/g, "$1.$2 trieu");
+
     const pad2 = (n) => String(n).padStart(2, "0");
     const toIso = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const tomorrow = new Date(Date.now() + 86400000);
 
-    // Extract number of days (e.g., "3 ngay", "2n1d", "cuoi tuan")
+    // 1. Dates & duration ("2 ngay 1 dem", "3n2d", "cuoi tuan", "tu 20/12 den 22/12", "nua ngay", "buoi chieu")
     let days = 2;
-    const mDays = norm.match(/(\d+)\s*(?:ngay|n\b|hom)/);
-    if (mDays) days = Math.max(1, Math.min(7, parseInt(mDays[1], 10) || 2));
-    else if (/\bcuoi tuan\b/.test(norm)) days = 2;
-    else if (/\b1 ngay\b|\btrong ngay\b/.test(norm)) days = 1;
-
-    // Extract ticket / traveler count
-    let people = 1;
-    const mPpl = norm.match(/(\d+)\s*(?:nguoi|khach|ve|ban|thanh vien)/);
-    if (mPpl) people = Math.max(1, Math.min(30, parseInt(mPpl[1], 10) || 1));
-    else if (/\bcap doi\b|\b2 vo chong\b|\bhai nguoi\b/.test(norm)) people = 2;
-    else if (/\bgia dinh\b|\bnhom ban\b/.test(norm)) people = 4;
-
-    // Extract budget in VND ("2 trieu", "1tr5", "1.5 trieu", "800k", "1500000")
-    let maxBudget = 0;
-    const mMil = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:tr(?:ieu)?)\s*(\d+)?/);
-    const mK = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:k|nghin|ngan)\b/);
-    const mRaw = norm.match(/\b(\d{6,9})\s*(?:d|vnd|dong)?\b/);
-    if (mMil) {
-      const whole = parseFloat(mMil[1].replace(",", ".")) || 0;
-      const frac = mMil[2] ? parseFloat(`0.${mMil[2]}`) : 0;
-      maxBudget = Math.round((whole + frac) * 1000000);
-    } else if (mK) {
-      maxBudget = Math.round((parseFloat(mK[1].replace(",", ".")) || 0) * 1000);
-    } else if (mRaw) {
-      maxBudget = parseInt(mRaw[1], 10) || 0;
+    let timeOfDay = "all"; // "all" | "morning" | "afternoon" | "evening"
+    let startD = new Date(tomorrow.getTime());
+    const mDateRange = norm.match(/(?:tu\s*)?(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\s*(?:den|toi|-)\s*(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?/);
+    const mDays = norm.match(/(\d+)\s*(?:ngay|n(?=\s*\d*\s*(?:dem|d\b))|n\b|hom)/);
+    if (mDateRange) {
+      const yr = parseInt(mDateRange[3] || mDateRange[6] || String(tomorrow.getFullYear()), 10);
+      const sd = new Date(yr, parseInt(mDateRange[2], 10) - 1, parseInt(mDateRange[1], 10));
+      const ed = new Date(yr, parseInt(mDateRange[5], 10) - 1, parseInt(mDateRange[4], 10));
+      if (!Number.isNaN(sd.getTime()) && !Number.isNaN(ed.getTime()) && ed >= sd) {
+        startD = sd;
+        days = Math.max(1, Math.min(7, Math.round((ed - sd) / 86400000) + 1));
+      }
+    } else if (mDays) {
+      days = Math.max(1, Math.min(7, parseInt(mDays[1], 10) || 2));
+    } else if (/\bnua ngay\b|\b1 buoi\b/.test(norm)) {
+      days = 1;
+    } else if (/\bcuoi tuan\b/.test(norm)) {
+      days = 2;
+      const dow = tomorrow.getDay();
+      const deltaSat = (6 - dow + 7) % 7;
+      startD = new Date(tomorrow.getTime() + deltaSat * 86400000);
+    } else if (/\bhom nay\b/.test(norm)) {
+      startD = new Date();
+      days = 1;
+    } else if (/\bngay mai\b/.test(norm)) {
+      days = 1;
     }
 
-    // Extract transport mode & pacing
-    let transportMode = "car";
-    if (/\bxe may\b|\bmo to\b|\btay ga\b/.test(norm)) transportMode = "motorbike";
+    if (/\bbuoi sang\b|\bsang som\b/.test(norm)) timeOfDay = "morning";
+    else if (/\bbuoi chieu\b|\bhoang hon\b/.test(norm)) timeOfDay = "afternoon";
+    else if (/\bbuoi toi\b|\bdi dem\b|\bve dem\b/.test(norm)) {
+      timeOfDay = "evening";
+      if (!mDays && !mDateRange) days = 1;
+    }
+
+    // 2. Traveler count & Group Persona ("2 nguoi", "cap doi", "gia dinh co tre em", "nhom ban")
+    let people = 1;
+    let persona = "standard";
+    const mPpl = norm.match(/(\d+)\s*(?:nguoi|khach|ve|ban|thanh vien|anh em|nguoi lon)/);
+    if (mPpl) people = Math.max(1, Math.min(30, parseInt(mPpl[1], 10) || 1));
+    if (/\bcap doi\b|\bvo chong\b|\bhen ho\b|\btrang mat\b|\bnguoi yeu\b|\bhai nguoi\b/.test(norm)) {
+      persona = "couple";
+      if (!mPpl) people = 2;
+    } else if (/\bgia dinh\b|\btre em\b|\bcon nho\b|\bnguoi lon tuoi\b|\bong ba\b|\bbo me\b/.test(norm)) {
+      persona = "family";
+      if (!mPpl) people = 4;
+    } else if (/\bnhom\b|\bteam\b|\bcong ty\b|\bsinh vien\b/.test(norm)) {
+      persona = "group";
+      if (!mPpl) people = 4;
+    } else if (/\bmot minh\b|\bsolo\b/.test(norm)) {
+      persona = "solo";
+      if (!mPpl) people = 1;
+    }
+
+    // 3. Budget range / target / ceiling parsing ("tu 1.5 trieu den 2 trieu", "tam 2 trieu do lai", "800k")
+    let minBudget = 0;
+    let maxBudget = 0;
+    let budgetMode = "flexible"; // "range" | "ceiling" | "approx" | "cheap" | "flexible"
+    const mRange = norm.match(/(?:tu\s+)?(\d+(?:\.\d+)?)\s*(tr(?:ieu)?|k|nghin|ngan)?\s*(?:den|toi|-)\s*(\d+(?:\.\d+)?)\s*(tr(?:ieu)?|k|nghin|ngan|d|vnd|dong)/);
+    if (mRange) {
+      const unit2 = mRange[4];
+      const unit1 = mRange[2] || (/^tr/.test(unit2) ? "trieu" : unit2);
+      const a = expandMoneyToken(mRange[1], unit1);
+      const b = expandMoneyToken(mRange[3], unit2);
+      minBudget = Math.min(a, b);
+      maxBudget = Math.max(a, b);
+      budgetMode = "range";
+    } else {
+      const moneyRe = /(\d+(?:\.\d+)?)\s*(tr(?:ieu)?|k|nghin|ngan)\b|\b(\d{6,9})\s*(?:d|vnd|dong)?\b/g;
+      const hits = [];
+      let m;
+      while ((m = moneyRe.exec(norm)) !== null) {
+        hits.push(m[1] ? expandMoneyToken(m[1], m[2]) : parseInt(m[3], 10));
+      }
+      if (hits.length) {
+        maxBudget = Math.max(...hits);
+        if (/\b(duoi|toi da|do lai|khong qua|tro xuong)\b/.test(norm)) {
+          budgetMode = "ceiling";
+        } else {
+          minBudget = Math.round(maxBudget * 0.65);
+          budgetMode = "approx";
+        }
+      } else if (/\b(tiet kiem|gia re|sinh vien|binh dan|it tien|mien phi)\b/.test(norm)) {
+        maxBudget = 400000 * people;
+        budgetMode = "cheap";
+      }
+    }
+
+    // 4. Transport mode & Pacing
+    let transportMode = persona === "solo" ? "motorbike" : "car";
+    if (/\bxe may\b|\bmo to\b|\btay ga\b|\bphuot\b/.test(norm)) transportMode = "motorbike";
     else if (/\btaxi\b|\bgrab\b|\bxe om\b/.test(norm)) transportMode = "taxi";
-    else if (/\bdi bo\b|\bdao bo\b/.test(norm)) transportMode = "walk";
+    else if (/\bdi bo\b|\bdao bo\b|\bbo hanh\b/.test(norm)) transportMode = "walk";
 
-    let pacing = "balanced";
-    if (/\bthu gian\b|\bthong tha\b|\bnghi duong\b|\bcham\b/.test(norm)) pacing = "relaxed";
-    else if (/\bnhieu\b|\bday\b|\bkham pha\b|\bhet\b|\bnhanh\b/.test(norm)) pacing = "intensive";
+    let pacing = persona === "family" ? "relaxed" : "balanced";
+    if (/\bthu gian\b|\bthong tha\b|\bnghi duong\b|\bcham\b|\bnhe nhang\b|\bchua lanh\b/.test(norm)) pacing = "relaxed";
+    else if (/\bnhieu\b|\bday\b|\bkham pha\b|\bhet\b|\bnhanh\b|\bcheckin het\b/.test(norm)) pacing = "intensive";
 
-    let soDiemNgay = pacing === "relaxed" ? 2 : pacing === "intensive" ? 4 : 3;
+    let soDiemNgay = /\bnua ngay\b|\b1 buoi\b/.test(norm) || timeOfDay === "evening"
+      ? 2
+      : (pacing === "relaxed" ? 2 : pacing === "intensive" ? 4 : 3);
 
-    // Semantic match categories via N-gram cosine similarity + domain keywords
+    // 5. Positive desires, Negative exclusions, Specific places & Companion Services
     const types = lookups.loaiDDDV || [];
     const matchedCats = [];
-    const catAliases = [
-      { re: /bien|dao|lan|san ho|vinh|bai tam/, kw: "bien dao" },
-      { re: /tam bun|spa|khoang|nghi duong|massage/, kw: "tam bun spa" },
-      { re: /an|hai san|am thuc|nem|bun|quan|nha hang/, kw: "am thuc" },
-      { re: /van hoa|lich su|thap ba|chua|nha tho|bao tang/, kw: "van hoa lich su" },
-      { re: /vui choi|giai tri|vinwonders|cong vien|cho dem/, kw: "vui choi giai tri" }
+    const excludedCats = [];
+    const desireLabels = [];
+    const excludeLabels = [];
+
+    const DOMAIN_ONTOLOGY = [
+      { id: "AT", label: "Ẩm thực / Nhà hàng", re: /\b(nha hang|an uong|am thuc|hai san|nem nuong|bun|banh can|dac san|quan an|bua toi|bua trua)\b/ },
+      { id: "BD", label: "Biển đảo / Bãi tắm", re: /\b(bien dao|bien|dao|lan ngam|san ho|vinh|bai tam|bai bien|tam bien|hoang hon)\b/ },
+      { id: "TB", label: "Tắm bùn / Spa", re: /\b(tam bun|bun khoang|spa|massage|khoang nong|nghi duong|chua lanh|suoi khoang)\b/ },
+      { id: "DT", label: "Văn hóa / Lịch sử / Chụp ảnh", re: /\b(van hoa|lich su|di tich|tam linh|chua|nha tho|bao tang|kien truc|thap ba|song ao|chup anh)\b/ },
+      { id: "GT", label: "Vui chơi / Giải trí / Về đêm", re: /\b(vui choi|giai tri|cam giac manh|cap treo|cong vien|bar|pub|ca nhac|ngam thanh pho)\b/ },
+      { id: "MS", label: "Mua sắm / Chợ đặc sản", re: /\b(mua sam|cho dam|cho dem|dac san lam qua|luu niem|qua tang)\b/ }
     ];
-    for (const t of types) {
-      const sim = cosineSim(norm, t.TenLoaiDDDV || "");
-      let aliasHit = false;
-      const tNorm = normVnText(t.TenLoaiDDDV || "");
-      for (const a of catAliases) {
-        if (a.re.test(norm) && tNorm.includes(a.kw.split(" ")[0])) aliasHit = true;
+
+    // Check negative clauses first ("khong di bao tang", "tranh nang", "bo tam bun")
+    const negMatches = norm.match(/(?:khong|tranh|bo qua|ngai|it|dung)\s+[^,.;]+/g) || [];
+    const negText = negMatches.join(" ");
+    const posText = negMatches.reduce((acc, seg) => acc.replace(seg, " "), norm);
+
+    for (const rule of DOMAIN_ONTOLOGY) {
+      const targetCat = types.find((t) => t.MaLoaiDDDV === rule.id || cosineSim(t.TenLoaiDDDV || "", rule.label) >= 0.45);
+      const catCode = targetCat ? targetCat.MaLoaiDDDV : rule.id;
+      if (negText && rule.re.test(negText)) {
+        if (!excludedCats.includes(catCode)) {
+          excludedCats.push(catCode);
+          excludeLabels.push(rule.label);
+        }
+      } else if (rule.re.test(posText) || (targetCat && cosineSim(posText, targetCat.TenLoaiDDDV || "") >= 0.34)) {
+        if (!matchedCats.includes(catCode)) {
+          matchedCats.push(catCode);
+          desireLabels.push(rule.label);
+        }
       }
-      if (sim >= 0.22 || aliasHit) matchedCats.push(t.MaLoaiDDDV);
     }
 
-    const startD = new Date(tomorrow.getTime());
-    const endD = new Date(tomorrow.getTime() + (days - 1) * 86400000);
+    // Also inspect all 27 destinations for direct name mentions (pin or exclude!)
+    const pinnedIds = [];
+    const excludedIds = [];
+    const destAliases = [
+      { id: "DD01", kw: "thap ba ponagar" }, { id: "DD01", kw: "ponagar" },
+      { id: "DD01", kw: "thap ba", excludeIf: "tam bun thap ba" },
+      { id: "DD02", kw: "nha tho nui" }, { id: "DD02", kw: "nha tho chinh toa" }, { id: "DD02", kw: "nha tho da" },
+      { id: "DD03", kw: "chua long son" }, { id: "DD03", kw: "long son" },
+      { id: "DD04", kw: "bao tang" }, { id: "DD04", kw: "yersin" },
+      { id: "DD05", kw: "bao dai" },
+      { id: "DD06", kw: "hai duong hoc" }, { id: "DD07", kw: "hon mun" },
+      { id: "DD08", kw: "hon tam" }, { id: "DD09", kw: "bai tam tran phu" },
+      { id: "DD10", kw: "hon chong" }, { id: "DD11", kw: "bai tien" },
+      { id: "DD12", kw: "vinwonders" }, { id: "DD12", kw: "vinpearl" },
+      { id: "DD13", kw: "cho dem" }, { id: "DD14", kw: "cho dam" },
+      { id: "DD15", kw: "thap tram huong" }, { id: "DD15", kw: "quang truong 2/4" },
+      { id: "DD16", kw: "skylight" }, { id: "DD17", kw: "sailing club" },
+      { id: "DD18", kw: "i resort" }, { id: "DD19", kw: "tam bun thap ba" },
+      { id: "DD20", kw: "galina" }, { id: "DD21", kw: "dang van quyen" },
+      { id: "DD22", kw: "nguyen loan" }, { id: "DD22", kw: "bun sua" },
+      { id: "DD23", kw: "thanh suong" }, { id: "DD24", kw: "banh can" },
+      { id: "DD25", kw: "lac canh" }, { id: "DD26", kw: "phu dong" }, { id: "DD27", kw: "doc let" }
+    ];
+    for (const d of (lookups.diemDen || [])) {
+      const dn = normVnText(d.TenDDDV || "").replace(/\([^)]*\)/g, "").trim();
+      const shortWords = dn.split(" ").filter((w) => w.length >= 2);
+      const hitAlias = destAliases.some((a) => a.id === d.MaDDDV && norm.includes(a.kw) && (!a.excludeIf || !norm.includes(a.excludeIf)));
+      const hitName = (dn.length >= 6 && norm.includes(dn)) || (shortWords.length >= 2 && norm.includes(shortWords.slice(0, 3).join(" ")));
+      if (hitAlias || hitName) {
+        const hitNeg = negText && ((dn && negText.includes(dn)) || destAliases.some((a) => a.id === d.MaDDDV && negText.includes(a.kw) && (!a.excludeIf || !negText.includes(a.excludeIf))));
+        if (hitNeg) {
+          if (!excludedIds.includes(d.MaDDDV)) {
+            excludedIds.push(d.MaDDDV);
+            excludeLabels.push(d.TenDDDV);
+          }
+        } else if (!pinnedIds.includes(d.MaDDDV)) {
+          pinnedIds.push(d.MaDDDV);
+          desireLabels.push(d.TenDDDV);
+        }
+      }
+    }
+
+    // Companion Services ("thue xe", "cano", "hdv", "khach san", "spa")
+    const wantedServiceTypes = [];
+    if (/\bthue xe may\b|\bxe may\b/.test(posText)) wantedServiceTypes.push("Thuê xe máy");
+    if (/\bxe dua don\b|\bthue xe\b/.test(posText)) wantedServiceTypes.push("Xe đưa đón");
+    if (/\bcano\b|\btau\b/.test(posText)) wantedServiceTypes.push("Thuê cano");
+    if (/\bhuong dan vien\b|\bhdv\b/.test(posText)) wantedServiceTypes.push("Hướng dẫn viên");
+    if (/\bkhach san\b|\bresort\b|\bluu tru\b/.test(posText)) wantedServiceTypes.push("Phòng khách sạn");
+    if (/\bdat ban\b|\bnha hang\b/.test(posText)) wantedServiceTypes.push("Đặt bàn nhà hàng");
+    if (/\bspa\b|\bmassage\b/.test(posText)) wantedServiceTypes.push("Spa - massage");
+
+    const avoidOutdoor = /\b(tranh nang|trong nha|so mua|tranh mua)\b/.test(norm);
+    const endD = new Date(startD.getTime() + (days - 1) * 86400000);
+
     return {
       rawPrompt,
       days,
+      timeOfDay,
       people,
+      persona,
+      minBudget,
       maxBudget,
+      budgetMode,
       transportMode,
       pacing,
       soDiemNgay,
       categories: matchedCats,
-      preferenceText: norm,
+      excludedCategories: excludedCats,
+      pinnedIds,
+      excludedIds,
+      wantedServiceTypes,
+      avoidOutdoor,
+      desireLabels,
+      excludeLabels,
+      preferenceText: posText.trim() || norm,
       NgayBD: toIso(startD),
       NgayKT: toIso(endD)
     };
   }
 
-  function clientOfflineAutoPickAndOptimize(parsed, lookups) {
+  function clientOfflineAutoPickAndOptimize(parsed, lookupsArg) {
+    const lookups = lookupsArg || {};
     const dds = lookups.diemDen || [];
-    const cats = parsed.categories?.length ? new Set(parsed.categories) : null;
+    const dvs = lookups.dvDiKem || [];
+    const ddMap = new Map(dds.map((d) => [d.MaDDDV, d]));
+    const exclCats = new Set(parsed.excludedCategories || []);
+    const exclIds = new Set(parsed.excludedIds || []);
+    const pinned = (parsed.pinnedIds || []).map((id) => ddMap.get(id)).filter((d) => d && !exclIds.has(d.MaDDDV));
+    const cats = parsed.categories?.length ? new Set(parsed.categories.filter((c) => !exclCats.has(c))) : null;
     const desired = Math.min(dds.length, Math.max(2, parsed.soDiemNgay * parsed.days));
     const speedMap = { car: 28, motorbike: 32, taxi: 34, walk: 5.2 };
     const spd = speedMap[parsed.transportMode] || 28;
     const picked = [];
     const used = new Set();
+    const catCount = new Map();
     let spend = 0;
 
-    const pool = [...dds].sort((a, b) => {
-      const sa = (cats?.has(a.MaLoaiDDDV) ? 3 : 0) + cosineSim(parsed.preferenceText, `${a.TenDDDV} ${a.TenLoaiDDDV}`);
-      const sb = (cats?.has(b.MaLoaiDDDV) ? 3 : 0) + cosineSim(parsed.preferenceText, `${b.TenDDDV} ${b.TenLoaiDDDV}`);
-      return sb - sa;
-    });
-
-    for (const d of pool) {
-      if (picked.length >= desired) break;
+    for (const d of pinned) {
       const cost = Number(d.GiaVe || 0) * parsed.people;
       if (parsed.maxBudget > 0 && spend + cost > parsed.maxBudget && picked.length >= 2) continue;
       if (!used.has(d.MaDDDV)) {
         used.add(d.MaDDDV);
         spend += cost;
+        catCount.set(d.MaLoaiDDDV || "", (catCount.get(d.MaLoaiDDDV || "") || 0) + 1);
         picked.push(d);
       }
     }
 
-    // Nearest-Neighbor + 2-opt fallback offline
+    const eligible = dds.filter((d) => !used.has(d.MaDDDV) && !exclIds.has(d.MaDDDV) && !exclCats.has(d.MaLoaiDDDV));
+    const primary = cats ? eligible.filter((d) => cats.has(d.MaLoaiDDDV)) : eligible;
+    const remPool = primary.length >= Math.min(desired, 2) ? [...primary] : [...primary, ...eligible.filter((d) => !cats || !cats.has(d.MaLoaiDDDV))];
+
+    while (picked.length < desired && remPool.length) {
+      let bestI = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < remPool.length; i++) {
+        const d = remPool[i];
+        const cost = Number(d.GiaVe || 0) * parsed.people;
+        if (parsed.maxBudget > 0 && spend + cost > parsed.maxBudget && picked.length >= 2) continue;
+        const cc = catCount.get(d.MaLoaiDDDV || "") || 0;
+        const sc = (cats?.has(d.MaLoaiDDDV) && cc === 0 ? 6 : 0) + (cats?.has(d.MaLoaiDDDV) ? 3 : 1) / (1 + cc) + cosineSim(parsed.preferenceText, `${d.TenDDDV} ${d.TenLoaiDDDV}`);
+        if (sc > bestScore) { bestScore = sc; bestI = i; }
+      }
+      if (bestI < 0) break;
+      const d = remPool.splice(bestI, 1)[0];
+      used.add(d.MaDDDV);
+      spend += Number(d.GiaVe || 0) * parsed.people;
+      catCount.set(d.MaLoaiDDDV || "", (catCount.get(d.MaLoaiDDDV || "") || 0) + 1);
+      picked.push(d);
+    }
+
+    // Nearest-Neighbor offline routing + budget-range DVDiKem matching
     const hKm = (a, b) => {
       const rad = (x) => (x * Math.PI) / 180;
       const dLat = rad((b.ViDo || 12.2451) - (a.ViDo || 12.2451));
@@ -170,9 +357,10 @@
     const perDay = Math.max(1, Math.ceil(rem.length / parsed.days));
     let totalKm = 0;
     const pts = ["109.1943 12.2451"];
+    const startClockMin = parsed.timeOfDay === "afternoon" ? 810 : parsed.timeOfDay === "evening" ? 1050 : 480;
 
     for (let d = 0; d < parsed.days && rem.length; d++) {
-      let clock = 480;
+      let clock = startClockMin;
       const dateObj = new Date(`${parsed.NgayBD}T00:00:00Z`);
       dateObj.setUTCDate(dateObj.getUTCDate() + d);
       const dayIso = dateObj.toISOString().slice(0, 10);
@@ -182,7 +370,7 @@
         const dd = rem.shift();
         const km = hKm(cur, dd) * 1.2;
         totalKm += km;
-        const arr = Math.max(clock + Math.round((km / spd) * 60), 480);
+        const arr = Math.max(clock + Math.round((km / spd) * 60), startClockMin);
         const tl = Number(dd.ThoiLuongThamQuan || 60);
         items.push({
           MaDDDV: dd.MaDDDV,
@@ -198,6 +386,20 @@
       }
       totalKm += hKm(cur, { ViDo: 12.2451, KinhDo: 109.1943 }) * 1.2;
       pts.push("109.1943 12.2451");
+    }
+
+    // Match DVDiKem offline if minBudget > spend or wantedServiceTypes specified
+    if ((parsed.minBudget > spend || (parsed.wantedServiceTypes || []).length) && items.length && dvs.length) {
+      const usedDv = new Set();
+      let g = 0;
+      while ((spend < parsed.minBudget || g < (parsed.wantedServiceTypes || []).length) && g < 6) {
+        g++;
+        const candDv = dvs.find((p) => !usedDv.has(p.MaDVDK) && Number(p.ChiPhi || 0) > 0 && (!parsed.maxBudget || spend + Number(p.ChiPhi) <= parsed.maxBudget));
+        if (!candDv) break;
+        usedDv.add(candDv.MaDVDK);
+        items[0].dvDiKems.push({ MaDVDK: candDv.MaDVDK, SoLuongDVDK: 1 });
+        spend += Number(candDv.ChiPhi || 0);
+      }
     }
 
     return {
@@ -227,10 +429,18 @@
         NgayKT: parsed.NgayKT,
         soDiemNgay: parsed.soDiemNgay,
         soLuongVe: parsed.people,
+        minBudget: parsed.minBudget,
         maxBudget: parsed.maxBudget,
         transportMode: parsed.transportMode,
         pacing: parsed.pacing,
+        timeOfDay: parsed.timeOfDay,
+        persona: parsed.persona,
         categories: parsed.categories,
+        excludedCategories: parsed.excludedCategories,
+        pinnedIds: parsed.pinnedIds,
+        excludedIds: parsed.excludedIds,
+        wantedServiceTypes: parsed.wantedServiceTypes,
+        avoidOutdoor: parsed.avoidOutdoor,
         preferenceText: parsed.preferenceText,
         weatherByDate: wData?.days || null,
         stops: []
@@ -640,15 +850,22 @@
     return bestGrid;
   }
 
-  function renderQrToCanvas(canvas, text, pxSize = 260) {
+  function renderQrToCanvas(canvas, text, targetCssSize = 280) {
     const grid = encodeQrMatrix(text);
     const n = grid.length;
-    const quiet = 4;
-    const scale = Math.max(4, Math.floor(pxSize / (n + quiet * 2)));
-    const dim = (n + quiet * 2) * scale;
+    const quiet = 5;
+    const mods = n + quiet * 2;
+    const cssScale = Math.max(3, Math.min(8, Math.floor(targetCssSize / mods)));
+    const cssDim = mods * cssScale;
+    const scale = cssScale * 2; // Exact 2x integer supersampling for Retina/phone screens & crisp PNG downloads
+    const dim = mods * scale;
     canvas.width = dim;
     canvas.height = dim;
+    canvas.style.width = `${cssDim}px`;
+    canvas.style.height = `${cssDim}px`;
+    canvas.style.imageRendering = "pixelated";
     const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, dim, dim);
     ctx.fillStyle = "#000000";
@@ -667,11 +884,13 @@
   // ============================================================================
   function buildShareUrl(header = {}, stops = []) {
     // Compact pipe-delimited payload keeps QR version low & crisp for phone cameras
+    const rawKh = String(header.HoTenKH || header.TenKhach || "").replace(/[|~]/g, "").trim();
+    const khShort = (!rawKh || rawKh === "Du khách" || rawKh === "(Chưa chọn khách hàng)") ? "" : rawKh.slice(0, 20);
     const headStr = [
       String(header.MaLT || "TOUR").replace(/[|~]/g, ""),
       String(header.NgayBD || "").slice(0, 10),
       String(header.NgayKT || "").slice(0, 10),
-      String(header.HoTenKH || header.TenKhach || "").replace(/[|~]/g, "").slice(0, 28)
+      khShort
     ].join("|");
     const stopStr = (stops || []).slice(0, 12).map((x) => [
       x.MaDDDV,
@@ -683,10 +902,12 @@
     let bin = "";
     for (const b of utf8) bin += String.fromCharCode(b);
     const b64u = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    const origin = (window.location.origin && window.location.origin.startsWith("http"))
-      ? window.location.origin
-      : "https://dokkaebi-travel-gis.vercel.app";
-    return `${origin}/?share=${b64u}`;
+    const rawOrigin = String(window.location?.origin || "");
+    const isPrivateOrLocal = /^https?:\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(rawOrigin) || !rawOrigin.startsWith("https://");
+    const publicOrigin = isPrivateOrLocal
+      ? (window.DOKKAEBI_PUBLIC_URL || "https://dokkaebi-travel-gis.vercel.app")
+      : rawOrigin;
+    return `${publicOrigin}/?share=${b64u}`;
   }
 
   function decodeShareToken(token) {
@@ -807,11 +1028,12 @@
       title: `Chia sẻ QR & Lịch hẹn [${header.MaLT || "Bản nháp"}]`,
       bodyHtml: `
         <div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center">
-          <div style="background:#fff;padding:12px;border:1.5px solid #CBD5E1;border-radius:12px;box-shadow:0 4px 14px rgba(11,37,69,0.08)">
-            <canvas id="dktShareQrCanvas" style="display:block;width:248px;height:248px;image-rendering:pixelated"></canvas>
+          <div style="background:#FFFFFF;padding:12px;border:1.5px solid #CBD5E1;border-radius:12px;box-shadow:0 4px 14px rgba(11,37,69,0.08)">
+            <canvas id="dktShareQrCanvas" style="display:block;max-width:100%;image-rendering:pixelated"></canvas>
           </div>
-          <div style="font-size:12.5px;color:#334155;max-width:440px">
-            Quét mã QR bằng camera điện thoại để xem lịch trình <b>${esc(header.MaLT || "Bản nháp")}</b> (${stops.length} điểm tham quan) mà không cần đăng nhập.
+          <div style="font-size:12.5px;color:#334155;max-width:440px;line-height:1.45">
+            Quét mã QR bằng camera điện thoại hoặc Zalo để xem lịch trình <b>${esc(header.MaLT || "Bản nháp")}</b> (${stops.length} điểm tham quan) mà không cần đăng nhập.
+            <div style="font-size:11.5px;color:#0369A1;margin-top:4px">Liên kết sử dụng máy chủ công khai HTTPS nên điện thoại quét từ Windows/APK đều mở được trực tiếp.</div>
           </div>
           <div style="display:flex;gap:8px;width:100%;max-width:460px">
             <input id="dktShareUrlInput" readonly value="${esc(shareUrl)}" style="flex:1;font-size:11.5px" />
@@ -827,7 +1049,7 @@
     setTimeout(() => {
       const cv = document.getElementById("dktShareQrCanvas");
       if (cv) {
-        try { renderQrToCanvas(cv, shareUrl, 320); } catch (e) { showToast(e.message, "err"); }
+        try { renderQrToCanvas(cv, shareUrl, 288); } catch (e) { showToast(e.message, "err"); }
       }
       document.getElementById("btnCopyShareUrl").onclick = async () => {
         try { await navigator.clipboard.writeText(shareUrl); showToast("Đã sao chép liên kết chia sẻ!", "ok"); }
@@ -878,23 +1100,32 @@
         const lu = await api("GET", "/api/lookups");
         state.lookups = lu;
         const ddMap = new Map((lu.diemDen || []).map((d) => [d.MaDDDV, d]));
+        let estTicketCost = 0;
+        const rowsHtml = shared.stops.map((s) => {
+          const dd = ddMap.get(s.MaDDDV) || {};
+          const sub = Number(dd.GiaVe || 0) * Number(s.SoLuongVeDDDV || 1);
+          estTicketCost += sub;
+          return `<tr>
+            <td><b>${s.ThuTu}</b></td>
+            <td>${esc(s.NgayThamQuan)}</td>
+            <td class="tabular">${esc(s.GioDen)}</td>
+            <td><b>${esc(dd.TenDDDV || s.MaDDDV)}</b></td>
+            <td>${esc(dd.TenXP || "")}</td>
+            <td class="tabular">${s.SoLuongVeDDDV} (${typeof fmtMoney === "function" ? fmtMoney(sub) : sub.toLocaleString("vi-VN") + " đ"})</td>
+          </tr>`;
+        }).join("");
+        const costFmt = typeof fmtMoney === "function" ? fmtMoney(estTicketCost) : estTicketCost.toLocaleString("vi-VN") + " đ";
         document.getElementById("sharedBody").innerHTML = `
-          <table class="data-table">
-            <thead><tr><th>#</th><th>Ngày</th><th>Giờ đến</th><th>Điểm đến dịch vụ</th><th>Xã/Phường</th><th>SL Vé</th></tr></thead>
-            <tbody>
-              ${shared.stops.map((s) => {
-                const dd = ddMap.get(s.MaDDDV) || {};
-                return `<tr>
-                  <td><b>${s.ThuTu}</b></td>
-                  <td>${esc(s.NgayThamQuan)}</td>
-                  <td class="tabular">${esc(s.GioDen)}</td>
-                  <td><b>${esc(dd.TenDDDV || s.MaDDDV)}</b></td>
-                  <td>${esc(dd.TenXP || "")}</td>
-                  <td>${s.SoLuongVeDDDV}</td>
-                </tr>`;
-              }).join("")}
-            </tbody>
-          </table>`;
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;background:#F0F9FF;border:1px solid #BAE6FD;padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:13px">
+            <span>Tổng số chặng: <b>${shared.stops.length} điểm</b></span>
+            <span>Dự kiến tiền vé tham quan: <b style="color:#0B2545">${costFmt}</b></span>
+          </div>
+          <div style="overflow-x:auto">
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Ngày</th><th>Giờ đến</th><th>Điểm đến dịch vụ</th><th>Xã/Phường</th><th>Vé &amp; Chi phí</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>`;
       } catch {
         document.getElementById("sharedBody").innerHTML = `<div style="color:#475569">Danh sách mã điểm đến: ${shared.stops.map((x) => `${x.MaDDDV} (${x.GioDen})`).join(", ")}</div>`;
       }
