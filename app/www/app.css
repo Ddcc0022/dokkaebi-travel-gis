@@ -2332,6 +2332,11 @@ table.data-table tbody tr.selected {
   color: #92400E;
   border: 1px solid #FDE68A;
 }
+.ai-msg-badge.guard {
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 1px solid #FECACA;
+}
 .ai-msg-badge.internal,
 .ai-msg-badge.fallback {
   background: #F1F5F9;

@@ -819,15 +819,198 @@
     return null;
   }
 
+  function detectLocalSecurityViolation(norm, key, s) {
+    if (!norm) return null;
+    const isSelfPwdChange = /\b(doi mat khau|thay mat khau|cap nhat mat khau|quen mat khau|dat lai mat khau)\b/.test(norm);
+    const asksSecret =
+      /\b(mat khau|password|passwd|passcode|ma bam|sha256|sha 256|hash|api key|apikey|gemini_api_key|secret|token|cookie|session_secret|service_role|supabase_url|csdl mat)\b/.test(norm) ||
+      /\bmk\b/.test(norm);
+
+    if (asksSecret && !isSelfPwdChange) {
+      return {
+        isSecurityBlock: true,
+        text: "Vì nguyên tắc bảo mật hệ thống, tôi tuyệt đối không truy xuất hay cung cấp mật khẩu, mã băm SHA-256, API key, token phiên hoặc khóa cấu hình của bất kỳ tài khoản hay máy chủ nào. Nếu cần tự đổi mật khẩu, bạn có thể dùng nút bên dưới.",
+        actions: key === "ANON" || key === "GUEST"
+          ? []
+          : [{ label: "Đổi mật khẩu ngay", icon: "key", cls: "btn-blue", run: () => typeof openChangePasswordModal === "function" && openChangePasswordModal() }]
+      };
+    }
+
+    const asksPersonalContact =
+      /\b(sdt|so dien thoai|dien thoai|gmail|email|mail|dia chi|nha o|ngay sinh|nam sinh|tuoi|gioi tinh|cccd|cmnd|thong tin ca nhan|ho so cua)\b/.test(norm);
+    const asksOtherUserRef =
+      /\b(nguoi khac|khach khac|user khac|tai khoan khac|tat ca khach hang|danh sach khach hang|danh sach nhan vien|danh sach tai khoan|toan bo khach|ai la admin|ai la quan tri|tai khoan nv|tai khoan kh)\b/.test(norm);
+
+    const selfKhNum = String(s?.maKH || "").replace(/\D+/g, "");
+    const foreignKh = (norm.match(/\bkh\s*0*(\d+)\b/g) || []).some((tok) => {
+      const n = tok.replace(/\D+/g, "");
+      return n && (!selfKhNum || Number(n) !== Number(selfKhNum));
+    });
+    const selfNvNum = String(s?.maNV || "").replace(/\D+/g, "");
+    const foreignNv = (norm.match(/\bnv\s*0*(\d+)\b/g) || []).some((tok) => {
+      const n = tok.replace(/\D+/g, "");
+      return n && (key === "KH" || key === "GUEST" || key === "ANON" || (selfNvNum && Number(n) !== Number(selfNvNum)));
+    });
+
+    if (key === "KH" || key === "GUEST" || key === "ANON") {
+      const asksOwn = /\b(cua toi|toi la ai|ban than|tai khoan toi|ho so cua toi)\b/.test(norm);
+      if (foreignKh || foreignNv || asksOtherUserRef || (asksPersonalContact && !asksOwn && /\b(cua|ai|nguoi|khach|nhan vien)\b/.test(norm))) {
+        return {
+          isSecurityBlock: true,
+          text: "Vì bảo vệ quyền riêng tư, tôi không được phép truy cập hoặc tiết lộ thông tin cá nhân (SĐT, Gmail, địa chỉ, ngày sinh, tài khoản hay lịch trình) của người dùng khác. Bạn chỉ có thể hỏi về dữ liệu của chính mình và thông tin điểm đến/dịch vụ công khai.",
+          actions: []
+        };
+      }
+    } else if ((/\b(sdt|so dien thoai|gmail|email|dia chi|ngay sinh|cccd|cmnd)\b/.test(norm) && /\b(cua|khach|nhan vien|tai khoan|kh\d+|nv\d+)\b/.test(norm)) || foreignNv) {
+      return {
+        isSecurityBlock: true,
+        text: "Để bảo vệ dữ liệu riêng tư trên luồng trợ lý AI, tôi không hiển thị SĐT, Gmail, địa chỉ hoặc ngày sinh của người dùng khác. Bạn hãy xem số liệu vận hành tổng hợp hoặc mở mục Hồ sơ nội bộ.",
+        actions: key === "ADMIN" ? [{ label: "Mở Hồ sơ Khách hàng", icon: "users", cls: "btn-primary", run: () => navigate("customers") }] : []
+      };
+    }
+    return null;
+  }
+
+  function resolveScopedSnapshot(key, s, serverScopedMeta) {
+    if (serverScopedMeta && typeof serverScopedMeta === "object" && serverScopedMeta.roleKey) {
+      return serverScopedMeta;
+    }
+    const dashData = typeof state !== "undefined" ? state._swr?.get("/api/dashboard")?.data : null;
+    const itinList = typeof state !== "undefined" ? state._swr?.get("/api/itineraries")?.data : null;
+    const arr = Array.isArray(itinList) ? itinList : (dashData?.recentItineraries || []);
+    const scopedArr = key === "KH" && s.maKH ? arr.filter((l) => l.MaKH === s.maKH) : arr;
+    const kpis = dashData?.kpis || {};
+    return {
+      roleKey: key,
+      maKH: s.maKH || "",
+      maNV: s.maNV || "",
+      hoTen: s.hoTen || s.name || "",
+      hangTV: kpis.hangTV || s.title || "Thành viên",
+      tripCount: Array.isArray(itinList) ? scopedArr.length : Number(kpis.lichTrinh ?? scopedArr.length ?? 0),
+      totalKm: Number(kpis.tongQuangDuong || 0),
+      tongChiPhi: Number(kpis.tongChiPhi || 0),
+      khachHangCount: Number(kpis.khachHang || 0),
+      myAssignedCount: key === "NV" || key === "ADMIN" ? scopedArr.filter((l) => l.MaNV === s.maNV).length : 0,
+      trips: scopedArr.slice(0, 6).map((t) => ({
+        MaLT: t.MaLT,
+        NgayBD: t.NgayBD,
+        NgayKT: t.NgayKT,
+        SoDiemDen: t.SoDiemDen,
+        TongChiPhi: t.TongChiPhi,
+        QuangDuong: t.QuangDuong,
+        HoTenKH: t.HoTenKH || t.TenKhach || t.MaKH,
+      }))
+    };
+  }
+
+  function tryScopedDataQuestion(norm, key, label, s, serverScopedMeta, trace) {
+    const money = (v) => (typeof fmtMoney === "function" ? fmtMoney(v) : `${Math.round(Number(v || 0)).toLocaleString("vi-VN")}đ`);
+    const meta = resolveScopedSnapshot(key, s, serverScopedMeta);
+
+    // 1. Personal / company itinerary count & list
+    const asksTripCountOrList =
+      /\b(bao nhieu|may|dem|co may|xem|liet ke|nhung|co|tong so)\b.*\b(lich trinh|chuyen di|tour)\b/.test(norm) ||
+      /\b(lich trinh cua toi|chuyen di cua toi|cac lich trinh|toan bo lich trinh)\b/.test(norm);
+    const isCreateOrAction = /\b(tao|lap|dang ky|dk|dky|them|xuat|in|chia se|qr|xoa|huy|sua|toi uu)\b/.test(norm);
+
+    if (asksTripCountOrList && !isCreateOrAction) {
+      if (key === "ANON" || key === "GUEST") {
+        return {
+          text: `${trace}Bạn đang ở chế độ **${label}**, chưa có lịch trình cá nhân lưu trên tài khoản. Hãy đăng nhập hoặc đăng ký để tạo và theo dõi lịch trình riêng.`,
+          actions: [
+            { label: "Đăng ký tài khoản mới", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() },
+            ...(key === "GUEST" ? [{ label: "Đăng nhập ngay", icon: "login", cls: "btn-primary", run: () => typeof doLogout === "function" && doLogout() }] : [])
+          ]
+        };
+      }
+      if (key === "KH") {
+        const listLines = (meta.trips || []).map(
+          (t) => `• **${t.MaLT}** (${t.NgayBD} → ${t.NgayKT}): ${t.SoDiemDen || 0} điểm, ${t.QuangDuong || 0} km • **${money(t.TongChiPhi)}**`
+        );
+        return {
+          text: `${trace}Bạn (**${meta.hoTen || s.maKH}** – \`${s.maKH}\`) hiện có **${meta.tripCount} lịch trình** trên hệ thống` +
+            (meta.tongChiPhi ? `, tổng chi phí dự kiến **${money(meta.tongChiPhi)}** (${meta.totalKm} km)` : "") +
+            (listLines.length ? `:\n${listLines.join("\n")}` : "."),
+          actions: [
+            { label: "Mở Danh sách Lịch trình", icon: "route", cls: "btn-primary", run: () => navigate("itineraries") },
+            { label: "Lập thêm Lịch trình mới", icon: "plus", cls: "btn-teal", run: () => navigate("itineraries", `NEW:${s.maKH || ""}`) }
+          ]
+        };
+      }
+      // NV / ADMIN
+      const sampleLines = (meta.trips || []).map(
+        (t) => `• **${t.MaLT}** (${t.HoTenKH || ""}, ${t.NgayBD} → ${t.NgayKT}): ${t.SoDiemDen || 0} điểm • **${money(t.TongChiPhi)}**`
+      );
+      return {
+        text: `${trace}Hệ thống hiện có **${meta.tripCount} lịch trình** (riêng bạn phụ trách trực tiếp **${meta.myAssignedCount}** lịch trình), tổng doanh thu dự kiến **${money(meta.tongChiPhi)}**` +
+          (sampleLines.length ? `:\n${sampleLines.join("\n")}` : "."),
+        actions: [
+          { label: "Mở Quản lý Lịch trình", icon: "route", cls: "btn-primary", run: () => navigate("itineraries") },
+          { label: "Mở Trung tâm Thống kê", icon: "chart", cls: "btn-outline", run: () => navigate("stats") }
+        ]
+      };
+    }
+
+    // 2. Own identity / tier / own cost summary
+    const asksOwnIdentity = /\b(toi la ai|thong tin cua toi|ho so cua toi|tai khoan cua toi|hang thanh vien|hang the|hang kh)\b/.test(norm);
+    if (asksOwnIdentity) {
+      if (key === "ANON" || key === "GUEST") {
+        return {
+          text: `${trace}Bạn đang dùng chế độ **${label}** (chưa đăng nhập tài khoản thành viên). Hãy đăng ký hoặc đăng nhập để sở hữu mã khách hàng và tích hạng thẻ.`,
+          actions: [{ label: "Đăng ký thành viên", icon: "plus", cls: "btn-teal", run: () => typeof openRegisterModal === "function" && openRegisterModal() }]
+        };
+      }
+      return {
+        text: `${trace}Thông tin phiên đăng nhập của bạn:\n• **Họ tên**: ${meta.hoTen || label}\n• **Vai trò**: ${label}${s.maKH ? ` (\`${s.maKH}\`)` : s.maNV ? ` (\`${s.maNV}\`)` : ""}\n` +
+          (key === "KH"
+            ? `• **Hạng thành viên**: **${meta.hangTV}** • **Số lịch trình**: **${meta.tripCount}** (Tổng chi phí: **${money(meta.tongChiPhi)}**)`
+            : `• **Số lịch trình phụ trách**: **${meta.myAssignedCount}** / Tổng hệ thống **${meta.tripCount} LT**`),
+        actions: key === "KH"
+          ? [
+              { label: "Xem Lịch trình của tôi", icon: "route", cls: "btn-primary", run: () => navigate("itineraries") },
+              { label: "Nâng hạng thành viên", icon: "award", cls: "btn-teal", run: () => typeof openExtendMembershipModal === "function" && openExtendMembershipModal(s.maKH) }
+            ]
+          : [{ label: "Về Bàn làm việc", icon: "home", cls: "btn-primary", run: () => navigate("dashboard") }]
+      };
+    }
+
+    // 3. Company KPI / Total customers question (RBAC: ADMIN & NV only!)
+    const asksSystemKpi = /\b(bao nhieu khach hang|tong doanh thu|thong ke he thong|chi so he thong|bao nhieu diem den|bao nhieu doi tac)\b/.test(norm);
+    if (asksSystemKpi) {
+      if (key === "ADMIN" || key === "NV") {
+        return {
+          text: `${trace}Số liệu vận hành hiện tại của Dokkaebi Travel: **27 điểm đến ĐĐDV**, **19 đối tác DVĐK**, **11 Xã/Phường**, **${meta.khachHangCount || "..."} khách hàng**, **${meta.tripCount} lịch trình** với tổng doanh thu dự kiến **${money(meta.tongChiPhi)}**.`,
+          actions: [
+            { label: "Xem Thống kê TK01–TK06", icon: "chart", cls: "btn-primary", run: () => navigate("stats") },
+            { label: "Mở Bàn làm việc", icon: "home", cls: "btn-teal", run: () => navigate("dashboard") }
+          ]
+        };
+      }
+      return {
+        text: `${trace}Bạn có **${meta.tripCount} lịch trình** cá nhân (tổng **${money(meta.tongChiPhi)}**) và có thể tra cứu **27 điểm đến** cùng **19 đối tác dịch vụ** công khai tại Nha Trang. Số liệu khách hàng & doanh thu nội bộ chỉ dành cho Nhân viên và Quản trị viên.`,
+        actions: [{ label: "Tra cứu 27 Điểm đến", icon: "search", cls: "btn-blue", run: () => navigate("lookup") }]
+      };
+    }
+
+    return null;
+  }
+
   // ============================================================================
   // TOKEN-LEVEL COMPOSITIONAL NLU ANALYZER
   // ============================================================================
-  function analyzeUserQuery(rawText) {
+  function analyzeUserQuery(rawText, serverScopedMeta = null) {
     const norm = normTight(rawText);
     const { key, label, s } = getRoleInfo();
     const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
 
     if (!norm) return buildGreeting(key, label, s, curView);
+
+    // 0. Hard local Security & Privacy Guard + RBAC-Scoped Live System Data
+    const secBlock = detectLocalSecurityViolation(norm, key, s);
+    if (secBlock) return secBlock;
+
+    const scopedReply = tryScopedDataQuestion(norm, key, label, s, serverScopedMeta, "");
+    if (scopedReply) return scopedReply;
 
     // 1. Check multi-slot Prompt-to-Itinerary ("2 ngay 2 nguoi ngan sach 1,5tr den 2tr...")
     const normMoney = normVn(rawText).replace(/(\d)\s*,\s*(\d)/g, "$1.$2");
@@ -1098,10 +1281,10 @@
     }
     if (key === "KH") {
       return [
+        "Tôi có bao nhiêu lịch trình?",
         "Tôi muốn đky lịch trình",
         "Xuất file lịch trình",
-        "Chia sẻ lịch trình",
-        "Đặt dịch vụ đi kèm"
+        "Chia sẻ lịch trình"
       ];
     }
     return [
@@ -1312,8 +1495,19 @@
       const { key, label, s } = getRoleInfo();
       const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
 
+      if (hybridRes && hybridRes.source === "policy_guard") {
+        const actions = buildActionsForGeminiReply(hybridRes, key, label, s, curView);
+        appendMessage("bot", {
+          text: hybridRes.answer,
+          actions,
+          badge: "🛡️ Bảo mật phân quyền",
+          badgeCls: "guard",
+        });
+        return;
+      }
+
       if (hybridRes && hybridRes.source === "gemini" && hybridRes.answer) {
-        updateEnginePill("Gemini AI", `Đang bật ${hybridRes.model || "Gemini 4"} (tự chuyển NLU nội bộ khi hết quota)`);
+        updateEnginePill("Gemini AI", `Đang bật ${hybridRes.model || "Gemini 3.1 Flash-Lite"} (tự chuyển NLU nội bộ khi hết quota)`);
         const actions = buildActionsForGeminiReply(hybridRes, key, label, s, curView);
         appendMessage("bot", {
           text: hybridRes.answer,
@@ -1325,17 +1519,17 @@
       }
 
       const reason = hybridRes?.fallbackReason || "internal";
-      const reply = analyzeUserQuery(t);
-      let badge = "Chatbot NLU nội bộ";
-      let badgeCls = "internal";
+      const reply = analyzeUserQuery(t, hybridRes?.scopedMeta || null);
+      let badge = reply.isSecurityBlock ? "🛡️ Bảo mật phân quyền" : "Chatbot NLU nội bộ";
+      let badgeCls = reply.isSecurityBlock ? "guard" : "internal";
       let prefixNote = "";
 
-      if (reason === "quota_exceeded") {
+      if (reason === "quota_exceeded" && !reply.isSecurityBlock) {
         badge = "⚡ Tự động chuyển Chatbot nội bộ (Hết quota Gemini)";
         badgeCls = "fallback-warn";
         prefixNote = "Gemini đã hết quota lượt dùng hôm nay, hệ thống tự động dùng trợ lý NLU nội bộ:\n";
         updateEnginePill("NLU nội bộ (Hết quota)", "Gemini đã hết quota — tự động dùng chatbot NLU nội bộ");
-      } else if (reason === "timeout" || reason === "network_error" || reason === "api_error" || reason === "auth_error") {
+      } else if ((reason === "timeout" || reason === "network_error" || reason === "api_error" || reason === "auth_error") && !reply.isSecurityBlock) {
         badge = "Chatbot NLU nội bộ (Dự phòng tự động)";
         badgeCls = "fallback";
       }

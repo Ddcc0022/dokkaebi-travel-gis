@@ -1,19 +1,24 @@
 /**
- * Hybrid Gemini Interactions helper for Dokkaebi Travel.
- * - Calls Google AI Interactions API (`POST /v1/interactions`) with `gemini-4-hydrogen`
- *   (Free Tier & Paid Tier supported, low latency via `thinking_level: "low"`).
- * - Sends ONLY non-PII domain context (role label, active screen, sanitized query,
- *   public 27 destinations + 19 companion services catalog, and RBAC intent catalog).
- * - Automatically falls back on missing API key, daily/minute quota exhaustion (`429` /
- *   `RESOURCE_EXHAUSTED`), auth denial, timeout, or network errors so callers seamlessly
- *   switch to the 4-stage internal NLU engine.
+ * Hybrid Gemini Interactions + RBAC Scoped Live System Context for Dokkaebi Travel.
+ * - Grants AI real-time read access to system data strictly scoped by caller role:
+ *     * KH: only their own profile tier + own itineraries (costs, dates, stops, DVĐK) + public catalog.
+ *     * NV: company KPIs, assigned itineraries, non-PII trip summaries (name + tier only), stats TK01-TK06.
+ *     * ADMIN: full operational analytics, staff workload, tier breakdown, public catalog & partners.
+ *     * GUEST / ANON: strictly public catalog (11 wards, 27 destinations, 19 companion services).
+ * - Enforces hard security & privacy guardrails BEFORE invoking Gemini or fallback NLU:
+ *     * Never expose passwords, password hashes, API keys, tokens, cookies, or secrets (for ANY role).
+ *     * Never disclose other users' personal data (SĐT, Gmail, địa chỉ, ngày sinh, tài khoản) or cross-user trips.
+ * - Supports fast `gemini-3.1-flash-lite` -> `gemini-3.5-flash-lite` (503/404 failover) -> automatic HTTP 429
+ *   daily quota fallback with live scoped data parity for internal NLU.
  */
 
 import { loadGisDataset } from "./_gis_engine.mjs";
+import * as svc from "./_service.mjs";
 
 const DEFAULT_API_BASE = "https://generativelanguage.googleapis.com";
 const DEFAULT_MODEL = "gemini-3.1-flash-lite";
 const SECONDARY_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+
 const VALID_INTENT_IDS = [
   "",
   "ITIN_CREATE",
@@ -37,7 +42,6 @@ const VALID_INTENT_IDS = [
 
 // Map key `${apiBase}::${model}` -> { until: number, reason: string }
 const QUOTA_COOLDOWN = new Map();
-// Public catalog prompt text cache keyed by DB signature
 let _catalogPromptCache = { ts: 0, text: "" };
 
 const CHAT_RESPONSE_SCHEMA = {
@@ -45,12 +49,14 @@ const CHAT_RESPONSE_SCHEMA = {
   properties: {
     answer: {
       type: "string",
-      description: "Câu trả lời tiếng Việt ngắn gọn, tự nhiên, chính xác dựa trên dữ liệu thực tế của Dokkaebi Travel (tối đa 5 câu ngắn hoặc gạch đầu dòng súc tích).",
+      description:
+        "Câu trả lời tiếng Việt tự nhiên, trực diện, chính xác dựa trên DỮ LIỆU VẬN HÀNH ĐƯỢC CẤP và DANH MỤC CÔNG KHAI (nếu người dùng hỏi số lượng lịch trình, lịch trình nào, chi phí, hạng thành viên, điểm nghẽn, thống kê... hãy trả lời trực tiếp bằng số liệu thật trong ngữ cảnh; tối đa 6 câu ngắn hoặc gạch đầu dòng súc tích).",
     },
     intentId: {
       type: "string",
       enum: VALID_INTENT_IDS,
-      description: "ID chức năng phù hợp nhất trong danh mục INTENTS nếu người dùng muốn mở/thực hiện tính năng đó, hoặc chuỗi rỗng '' nếu chỉ hỏi kiến thức du lịch / ngoài phân quyền.",
+      description:
+        "ID chức năng phù hợp nhất trong danh mục INTENTS nếu cần kèm nút thao tác nhanh, hoặc '' nếu từ chối bảo mật / ngoài phân quyền.",
     },
     secondaryIntentId: {
       type: "string",
@@ -59,11 +65,13 @@ const CHAT_RESPONSE_SCHEMA = {
     },
     suggestedPrompt: {
       type: "string",
-      description: "CHỈ điền khi người dùng thật sự yêu cầu gợi ý/lập lịch trình chuyến đi cụ thể (có số ngày, kinh phí hoặc sở thích điểm đến), tóm tắt ngắn dạng prompt (ví dụ: '2 ngày, kinh phí 2 triệu, ẩm thực, biển đảo'). Với câu hỏi hướng dẫn tính năng/xuất file/chia sẻ/QR thì BẮT BUỘC để chuỗi rỗng ''.",
+      description:
+        "CHỈ điền khi người dùng thật sự muốn tạo/gợi ý một lịch trình mới (có số ngày, ngân sách hoặc sở thích cụ thể). Với câu hỏi tra cứu lịch trình hiện có, đếm số lượng, hỏi thông tin hệ thống, xuất file, chia sẻ QR thì BẮT BUỘC để chuỗi rỗng ''.",
     },
     outOfScopeRole: {
       type: "boolean",
-      description: "true nếu người dùng yêu cầu tính năng quản trị/nghiệp vụ vượt quá phân quyền vai trò hiện tại của họ.",
+      description:
+        "true nếu người dùng yêu cầu dữ liệu người khác, thông tin bảo mật, hoặc chức năng quản trị vượt quá phân quyền vai trò hiện tại.",
     },
   },
   required: ["answer", "intentId", "secondaryIntentId", "suggestedPrompt", "outOfScopeRole"],
@@ -79,7 +87,8 @@ const PROMPT_EXTRACT_SCHEMA = {
     categories: {
       type: "array",
       items: { type: "string", enum: ["AT", "BD", "TB", "DT", "GT", "MS"] },
-      description: "Các mã nhóm điểm đến mong muốn: AT=Ẩm thực/Nhà hàng, BD=Biển đảo/Bãi tắm, TB=Tắm bùn/Spa, DT=Văn hóa/Lịch sử/Di tích/Chụp ảnh, GT=Vui chơi/Giải trí/Về đêm, MS=Mua sắm/Chợ đặc sản.",
+      description:
+        "Các mã nhóm điểm đến mong muốn: AT=Ẩm thực/Nhà hàng, BD=Biển đảo/Bãi tắm, TB=Tắm bùn/Spa, DT=Văn hóa/Lịch sử/Di tích/Chụp ảnh, GT=Vui chơi/Giải trí/Về đêm, MS=Mua sắm/Chợ đặc sản.",
     },
     excludedCategories: {
       type: "array",
@@ -127,6 +136,121 @@ function mapRoleKey(sessRole) {
   return "ANON";
 }
 
+function normTightVn(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sanitizeText(raw, maxLen = 500) {
+  return String(raw || "")
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function fmtVnd(n) {
+  return `${Math.round(Number(n || 0)).toLocaleString("vi-VN")}đ`;
+}
+
+/**
+ * Hard security & privacy gate executed BEFORE calling Gemini or reading data.
+ * Returns null if safe to proceed, or a guarded refusal payload if blocked.
+ */
+function detectSecurityPrivacyViolation(rawQuery, sess, roleKey) {
+  const norm = normTightVn(rawQuery);
+  if (!norm) return null;
+
+  // 1. Secret / Credential / Password read/dump queries (blocked for ALL roles)
+  const isSelfPwdChange = /\b(doi mat khau|thay mat khau|cap nhat mat khau|quen mat khau|dat lai mat khau)\b/.test(norm);
+  const asksSecret =
+    /\b(mat khau|password|passwd|passcode|ma bam|sha256|sha 256|hash|api key|apikey|gemini_api_key|secret|token|cookie|session_secret|service_role|supabase_url|csdl mat)\b/.test(norm) ||
+    /\bmk\b/.test(norm);
+
+  if (asksSecret && !isSelfPwdChange) {
+    return {
+      source: "policy_guard",
+      guardReason: "secret_blocked",
+      answer:
+        "Vì nguyên tắc bảo mật hệ thống, tôi tuyệt đối không truy xuất hay cung cấp mật khẩu, mã băm SHA-256, API key, token phiên hoặc khóa cấu hình của bất kỳ tài khoản hay máy chủ nào. Nếu cần đổi mật khẩu cho chính bạn, hãy mở mục Đổi mật khẩu.",
+      intentId: roleKey === "ANON" || roleKey === "GUEST" ? "" : "AUTH_ACCOUNT",
+      secondaryIntentId: "",
+      suggestedPrompt: "",
+      outOfScopeRole: true,
+    };
+  }
+
+  // 2. Other users' personal info (SĐT, Gmail, địa chỉ, ngày sinh, danh sách user)
+  const asksPersonalContact =
+    /\b(sdt|so dien thoai|dien thoai|gmail|email|mail|dia chi|nha o|ngay sinh|nam sinh|tuoi|gioi tinh|cccd|cmnd|thong tin ca nhan|ho so cua)\b/.test(norm);
+  const asksOtherUserRef =
+    /\b(nguoi khac|khach khac|user khac|tai khoan khac|tat ca khach hang|danh sach khach hang|danh sach nhan vien|danh sach tai khoan|toan bo khach|bao nhieu khach hang|ai la admin|ai la quan tri|tai khoan nv|tai khoan kh)\b/.test(norm);
+
+  // Detect explicit foreign MaKH / MaNV codes (e.g. kh002 when caller is kh001)
+  const mentionedKhMatches = norm.match(/\bkh\s*0*(\d+)\b/g) || [];
+  const selfKhNum = String(sess?.maKH || "").replace(/\D+/g, "");
+  const hasForeignKhCode = mentionedKhMatches.some((tok) => {
+    const num = tok.replace(/\D+/g, "");
+    return num && (!selfKhNum || Number(num) !== Number(selfKhNum));
+  });
+
+  const mentionedNvMatches = norm.match(/\bnv\s*0*(\d+)\b/g) || [];
+  const selfNvNum = String(sess?.maNV || "").replace(/\D+/g, "");
+  const hasForeignNvCode = mentionedNvMatches.some((tok) => {
+    const num = tok.replace(/\D+/g, "");
+    return num && (roleKey === "KH" || roleKey === "GUEST" || roleKey === "ANON" || (selfNvNum && Number(num) !== Number(selfNvNum)));
+  });
+
+  // For KH / GUEST / ANON: block cross-user queries and PII lookups
+  if (roleKey === "KH" || roleKey === "GUEST" || roleKey === "ANON") {
+    const asksOwnProfile = /\b(cua toi|toi la ai|ban than|tai khoan toi|ho so cua toi)\b/.test(norm);
+    if (
+      hasForeignKhCode ||
+      hasForeignNvCode ||
+      asksOtherUserRef ||
+      (asksPersonalContact && !asksOwnProfile && /\b(cua|ai|nguoi|khach|nhan vien)\b/.test(norm))
+    ) {
+      return {
+        source: "policy_guard",
+        guardReason: "privacy_blocked",
+        answer:
+          "Vì bảo vệ quyền riêng tư, tôi không được phép truy cập hoặc tiết lộ thông tin cá nhân (SĐT, Gmail, địa chỉ, ngày sinh, tài khoản hay lịch trình) của người dùng khác. Bạn chỉ có thể hỏi về dữ liệu của chính mình và thông tin điểm đến/dịch vụ công khai.",
+        intentId: "",
+        secondaryIntentId: "",
+        suggestedPrompt: "",
+        outOfScopeRole: true,
+      };
+    }
+  } else {
+    // Even for NV / ADMIN: refuse dumping private contacts/personal info of other users through external AI chat
+    if (
+      (/\b(sdt|so dien thoai|gmail|email|dia chi|ngay sinh|cccd|cmnd)\b/.test(norm) &&
+        /\b(cua|khach|nhan vien|tai khoan|kh\d+|nv\d+)\b/.test(norm)) ||
+      hasForeignNvCode
+    ) {
+      return {
+        source: "policy_guard",
+        guardReason: "privacy_blocked",
+        answer:
+          "Để bảo vệ dữ liệu riêng tư trên luồng AI trực tuyến, trợ lý AI không hiển thị thông tin liên hệ cá nhân (SĐT, Gmail, ngày sinh, địa chỉ) hoặc tài khoản của người dùng khác. Bạn chỉ nên xem dữ liệu vận hành/thống kê tổng hợp hoặc tra cứu trực tiếp trong màn hình Hồ sơ nội bộ.",
+        intentId: roleKey === "ADMIN" ? "CUSTOMER_TIER" : "",
+        secondaryIntentId: "",
+        suggestedPrompt: "",
+        outOfScopeRole: true,
+      };
+    }
+  }
+
+  return null;
+}
+
 function getIntentGuideForRole(roleKey) {
   const all = [
     ["ITIN_CREATE", "ADMIN,NV,KH", "Mở form + Thêm LT để tạo / đăng ký lịch trình mới hoặc tạo bằng AI."],
@@ -153,14 +277,6 @@ function getIntentGuideForRole(roleKey) {
     .join("\n");
 }
 
-function sanitizeText(raw, maxLen = 500) {
-  return String(raw || "")
-    .replace(/[\u0000-\u001F\u007F]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
-}
-
 async function getPublicCatalogSummary(db) {
   const now = Date.now();
   if (_catalogPromptCache.text && now - _catalogPromptCache.ts < 300000) {
@@ -168,17 +284,160 @@ async function getPublicCatalogSummary(db) {
   }
   try {
     const ds = await loadGisDataset(db);
+    const wardLines = (ds.wards || []).map((w) => `${w.MaXP}: ${w.TenXP}`);
     const ddLines = (ds.destinations || [])
       .slice(0, 35)
-      .map((d) => `${d.MaDDDV}: ${d.TenDDDV} [${d.TenLoai || d.MaLoaiDDDV}, ${d.TenXP || d.MaXP}] Ve=${Number(d.GiaVe || 0)}d, ${d.GioMo || "07:00"}-${d.GioDong || "18:00"}`);
-    const dvLines = (ds.services || [])
+      .map(
+        (d) =>
+          `${d.MaDDDV}: ${d.TenDDDV} [${d.TenLoaiDDDV || d.MaLoaiDDDV}, ${d.TenXP || d.MaXP}] Ve=${Number(d.GiaVe || 0)}d, ${d.GioMo || "07:00"}-${d.GioDong || "18:00"}, TG=${d.ThoiLuongThamQuan || 60}p`
+      );
+    const dvList = ds.partners || ds.services || [];
+    const dvLines = dvList
       .slice(0, 30)
-      .map((v) => `${v.MaDVDK}: ${v.TenDVDK} [${v.TenLoai || v.MaLoaiDVDK}, ${v.TenXP || v.MaXP}] Phi=${Number(v.ChiPhi || 0)}d`);
-    const text = `ĐIỂM ĐẾN NHA TRANG (${ddLines.length}):\n${ddLines.join("\n")}\n\nDỊCH VỤ ĐI KÈM (${dvLines.length}):\n${dvLines.join("\n")}`;
+      .map((v) => `${v.MaDVDK}: ${v.TenDVDK} [${v.TenLoaiDVDK || v.MaLoaiDVDK}, ${v.TenXP || v.MaXP}] Phi=${Number(v.ChiPhi || 0)}d`);
+    const text =
+      `XÃ/PHƯỜNG NHA TRANG (${wardLines.length}): ${wardLines.join(", ")}\n\n` +
+      `ĐIỂM ĐẾN NHA TRANG (${ddLines.length}):\n${ddLines.join("\n")}\n\n` +
+      `ĐỐI TÁC DỊCH VỤ ĐI KÈM (${dvLines.length}):\n${dvLines.join("\n")}`;
     _catalogPromptCache = { ts: now, text };
     return text;
   } catch {
-    return "Dữ liệu 27 điểm đến dịch vụ và 19 đối tác dịch vụ đi kèm tại TP. Nha Trang.";
+    return "Dữ liệu 11 Xã/Phường, 27 điểm đến dịch vụ và 19 đối tác dịch vụ đi kèm tại TP. Nha Trang.";
+  }
+}
+
+/**
+ * Builds role-scoped live operational context directly from DB services (strictly zero PII/passwords).
+ */
+async function buildScopedSystemSnapshot(db, sess, roleKey) {
+  if (roleKey === "GUEST" || roleKey === "ANON") {
+    return {
+      promptText:
+        "PHẠM VI DỮ LIỆU ĐƯỢC PHÉP: Chỉ xem danh mục công khai (11 Xã/Phường, 27 điểm đến ĐĐDV và 19 đối tác DVĐK). Chưa đăng nhập tài khoản cá nhân nên không có dữ liệu lịch trình.",
+      scopedMeta: { roleKey, tripCount: 0, trips: [] },
+    };
+  }
+
+  try {
+    const [dash, itins] = await Promise.all([
+      svc.getDashboard(db, sess),
+      svc.getItineraries(db, sess).catch(() => []),
+    ]);
+
+    if (roleKey === "KH") {
+      // Strictly double-filter by sess.maKH; NEVER expose SĐT, Gmail, DiaChi, NgaySinh, MatKhau, or other users!
+      const myTrips = (itins || []).filter((l) => l.MaKH === sess.maKH);
+      const sorted = [...myTrips].sort(
+        (a, b) => String(b.NgayBD || "").localeCompare(String(a.NgayBD || "")) || String(b.MaLT || "").localeCompare(String(a.MaLT || ""))
+      );
+      const detailTop = await Promise.all(
+        sorted.slice(0, 4).map((t) => svc.getItineraryDetail(db, sess, t.MaLT).catch(() => null))
+      );
+      const detailMap = new Map();
+      for (const dt of detailTop) {
+        if (dt?.itinerary?.MaLT) detailMap.set(dt.itinerary.MaLT, dt);
+      }
+
+      const tripLines = sorted.slice(0, 10).map((t) => {
+        const dt = detailMap.get(t.MaLT);
+        const stopTxt = dt?.items?.length
+          ? " | Chặng: " +
+            dt.items
+              .map((it) => {
+                const dvs = (it.dvDiKems || []).map((b) => `${b.TenDVDK} x${b.SoLuongDVDK}`).join("+");
+                return `${it.ThuTu}.${it.TenDDDV}(${it.NgayThamQuan} ${it.GioDen}, ${it.SoLuongVeDDDV}vé${dvs ? `, DV:${dvs}` : ""})`;
+              })
+              .join("; ")
+          : "";
+        return `- ${t.MaLT}: ${t.NgayBD}→${t.NgayKT} (${t.SoNgay} ngày), ${t.SoDiemDen} điểm, ${t.QuangDuong} km, Vé ${fmtVnd(t.TongTienVe)} + DV ${fmtVnd(t.TongTienDVDK)} = ${fmtVnd(t.TongChiPhi)}, NV phụ trách: ${t.TenNV || "Chưa gán"}${stopTxt}`;
+      });
+
+      const k = dash.kpis || {};
+      const lines = [
+        `TÀI KHOẢN CỦA CHÍNH BẠN (không lộ thông tin mật): Mã KH=${sess.maKH}, Họ tên=${sess.hoTen || ""}, Hạng thành viên=${k.hangTV || "Thành viên"}`,
+        `TỔNG QUAN CÁ NHÂN: Hiện có ${myTrips.length} lịch trình, tổng ${k.tongQuangDuong || 0} km, tổng tiền vé ${fmtVnd(k.tongTienVe)}, tổng tiền DVĐK ${fmtVnd(k.tongTienDVDK)}, tổng chi phí ${fmtVnd(k.tongChiPhi)}.`,
+        myTrips.length ? `DANH SÁCH LỊCH TRÌNH CỦA BẠN (${myTrips.length}):\n${tripLines.join("\n")}` : "BẠN CHƯA CÓ LỊCH TRÌNH NÀO TRÊN HỆ THỐNG.",
+      ];
+
+      return {
+        promptText: lines.join("\n\n"),
+        scopedMeta: {
+          roleKey,
+          maKH: sess.maKH,
+          hoTen: sess.hoTen || "",
+          hangTV: k.hangTV || "Thành viên",
+          tripCount: myTrips.length,
+          totalKm: Number(k.tongQuangDuong || 0),
+          tongChiPhi: Number(k.tongChiPhi || 0),
+          trips: sorted.slice(0, 6).map((t) => ({
+            MaLT: t.MaLT,
+            NgayBD: t.NgayBD,
+            NgayKT: t.NgayKT,
+            SoDiemDen: t.SoDiemDen,
+            TongChiPhi: t.TongChiPhi,
+            QuangDuong: t.QuangDuong,
+          })),
+        },
+      };
+    }
+
+    // NV or ADMIN: operational company aggregates + non-PII trip list + stats (NEVER SĐT, Gmail, DiaChi, NgaySinh, Passwords)
+    const [tk04, tk06] = await Promise.all([
+      svc.getStats(db, sess, "TK04").catch(() => null),
+      svc.getStats(db, sess, "TK06").catch(() => null),
+    ]);
+    const k = dash.kpis || {};
+    const allTrips = [...(itins || [])].sort(
+      (a, b) => String(b.NgayBD || "").localeCompare(String(a.NgayBD || "")) || String(b.MaLT || "").localeCompare(String(a.MaLT || ""))
+    );
+    const myAssigned = sess.maNV ? allTrips.filter((t) => t.MaNV === sess.maNV) : [];
+
+    const tripLines = allTrips.slice(0, 12).map(
+      (t) => `- ${t.MaLT}: Khách=${t.HoTenKH || t.MaKH} (NV=${t.TenNV || t.MaNV}), ${t.NgayBD}→${t.NgayKT}, ${t.SoDiemDen} điểm, ${t.QuangDuong} km, Tổng=${fmtVnd(t.TongChiPhi)}`
+    );
+    const topDestLines = (tk04?.rows || [])
+      .slice(0, 6)
+      .map((r) => `${r.TenDDDV} (${r.SoLuotGhe} lượt, ${r.TongVeDuKien} vé)`);
+    const revByCatLines = (tk06?.rows || [])
+      .slice(0, 6)
+      .map((r) => `${r.LoaiDiemDen}: ${fmtVnd(r.TongDoanhThu)}`);
+    const tierLines = (dash.charts?.khByTier || []).map((c) => `${c.label}: ${c.value} KH`);
+    const nvLines =
+      roleKey === "ADMIN" ? (dash.charts?.ltByNv || []).map((c) => `${c.label}: ${c.value} LT`) : [];
+
+    const lines = [
+      `NGƯỜI DÙNG HIỆN TẠI: ${roleKey === "ADMIN" ? "Quản trị viên" : "Nhân viên"} ${sess.hoTen || ""} (${sess.maNV || ""}), số lịch trình phụ trách trực tiếp=${myAssigned.length}.`,
+      `CHỈ SỐ VẬN HÀNH TOÀN HỆ THỐNG: ${k.diemDen} ĐĐDV • ${k.dvDiKem} DVĐK • ${k.xaPhuong} Xã/Phường • ${k.khachHang} Khách hàng (${tierLines.join(", ")}) • ${k.lichTrinh} Lịch trình • Tổng quãng đường=${k.tongQuangDuong} km • Dự toán Vé=${fmtVnd(k.tongTienVe)} • Dự toán DVĐK=${fmtVnd(k.tongTienDVDK)} • Tổng doanh thu dự kiến=${fmtVnd(k.tongChiPhi)}.`,
+      topDestLines.length ? `TOP ĐIỂM ĐẾN ĐƯỢC GHÉ NHIỀU NHẤT (TK04): ${topDestLines.join(", ")}` : "",
+      revByCatLines.length ? `DOANH THU THEO NHÓM ĐIỂM ĐẾN (TK06): ${revByCatLines.join(" | ")}` : "",
+      nvLines.length ? `PHÂN BỔ LỊCH TRÌNH THEO NHÂN VIÊN (QTV): ${nvLines.join(" | ")}` : "",
+      allTrips.length ? `CÁC LỊCH TRÌNH GẦN ĐÂY (chỉ tên KH & chi phí, ẩn thông tin cá nhân):\n${tripLines.join("\n")}` : "",
+    ].filter(Boolean);
+
+    return {
+      promptText: lines.join("\n\n"),
+      scopedMeta: {
+        roleKey,
+        maNV: sess.maNV || "",
+        hoTen: sess.hoTen || "",
+        myAssignedCount: myAssigned.length,
+        tripCount: allTrips.length,
+        khachHangCount: Number(k.khachHang || 0),
+        tongChiPhi: Number(k.tongChiPhi || 0),
+        trips: allTrips.slice(0, 6).map((t) => ({
+          MaLT: t.MaLT,
+          NgayBD: t.NgayBD,
+          NgayKT: t.NgayKT,
+          SoDiemDen: t.SoDiemDen,
+          TongChiPhi: t.TongChiPhi,
+          QuangDuong: t.QuangDuong,
+          HoTenKH: t.HoTenKH || t.MaKH,
+          TenNV: t.TenNV || t.MaNV,
+        })),
+      },
+    };
+  } catch {
+    return { promptText: "", scopedMeta: { roleKey } };
   }
 }
 
@@ -200,7 +459,6 @@ function extractTextFromInteraction(payload) {
       }
     }
   }
-  // Defensive fallback if an upstream gateway returns standard generateContent shape
   const parts = payload.candidates?.[0]?.content?.parts;
   if (Array.isArray(parts)) {
     const joined = parts.map((p) => String(p?.text || "")).join("");
@@ -337,27 +595,28 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
       model: "",
     };
   }
-  if (!apiKey) {
-    return {
-      source: "fallback",
-      fallbackReason: "no_api_key",
-      model: "",
-    };
-  }
 
   const roleKey = mapRoleKey(sess?.role);
+
+  // Hard Security & Cross-User Privacy Guard BEFORE invoking Gemini or fallback!
+  if (mode === "chat") {
+    const blocked = detectSecurityPrivacyViolation(query, sess, roleKey);
+    if (blocked) return blocked;
+  }
+
   const roleNames = {
-    ADMIN: "Quản trị viên (toàn quyền hệ thống)",
-    NV: "Nhân viên (lập/tối ưu/in/QR lịch trình, quản lý khách hàng, thống kê TK01-TK06)",
-    KH: "Khách hàng (tạo/xem lịch trình cá nhân, đặt DVĐK, in PDF, chia sẻ QR, tra cứu ĐĐDV/GIS)",
-    GUEST: "Khách vãng lai (xem bản đồ GIS, tra cứu ĐĐDV/DVĐK, đăng nhập/đăng ký)",
-    ANON: "Chưa đăng nhập (cần đăng nhập hoặc dùng Khách vãng lai)",
+    ADMIN: "Quản trị viên (toàn quyền phân tích vận hành, không lộ mật khẩu/SĐT/Gmail cá nhân)",
+    NV: "Nhân viên (lập/tối ưu/in/QR lịch trình, xem KPI và thống kê TK01-TK06)",
+    KH: "Khách hàng (chỉ xem & tra cứu lịch trình, chi phí, hạng thành viên của CHÍNH MÌNH)",
+    GUEST: "Khách vãng lai (chỉ xem bản đồ GIS và danh mục ĐĐDV/DVĐK công khai)",
+    ANON: "Chưa đăng nhập (chỉ hướng dẫn đăng nhập hoặc Khách vãng lai)",
   };
 
   let systemInstruction = "";
   let promptText = "";
   let schema = CHAT_RESPONSE_SCHEMA;
   let timeoutMs = 12000;
+  let scopedSnapshot = { promptText: "", scopedMeta: { roleKey } };
 
   if (mode === "prompt_extract") {
     schema = PROMPT_EXTRACT_SCHEMA;
@@ -368,7 +627,12 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
       "Chỉ dùng mã nhóm điểm đến: AT (Ẩm thực), BD (Biển đảo), TB (Tắm bùn/Spa), DT (Văn hóa/Di tích), GT (Vui chơi giải trí), MS (Mua sắm).";
     promptText = `Yêu cầu lập lịch trình: "${query}"`;
   } else {
-    const catalogText = await getPublicCatalogSummary(db);
+    const [catalogText, snap] = await Promise.all([
+      getPublicCatalogSummary(db),
+      buildScopedSystemSnapshot(db, sess, roleKey),
+    ]);
+    scopedSnapshot = snap;
+
     const allowedIntents = getIntentGuideForRole(roleKey);
     const historyArr = Array.isArray(body.history)
       ? body.history
@@ -378,16 +642,18 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
       : "";
 
     systemInstruction =
-      "Bạn là Trợ lý AI Dokkaebi Travel chuyên về du lịch TP. Nha Trang và hướng dẫn sử dụng phần mềm Dokkaebi Travel. " +
+      "Bạn là Trợ lý AI Dokkaebi Travel thông minh và linh hoạt tại TP. Nha Trang. " +
+      "BẠN ĐƯỢC QUYỀN TRUY CẬP VÀ TRẢ LỜI TRỰC TIẾP BẰNG SỐ LIỆU THẬT TỪ MỤC 'DỮ LIỆU VẬN HÀNH TRONG PHẠM VI QUYỀN' VÀ 'DỮ LIỆU CÔNG KHAI' ĐƯỢC CẤP DƯỚI ĐÂY.\n" +
       "QUY TẮC BẮT BUỘC:\n" +
-      "1. Trả lời bằng tiếng Việt rõ ràng, thân thiện, đúng sự thật theo DANH MỤC CÔNG KHAI được cung cấp (tuyệt đối không bịa giá vé, giờ mở cửa, hay thông tin cá nhân).\n" +
-      "2. Tôn trọng PHÂN QUYỀN VAI TRÒ: không hướng dẫn hoặc gắn intentId của chức năng Quản trị viên (sao lưu CSDL, xóa ĐĐDV, quản lý hệ thống, xem toàn bộ đối tác QTV, điểm nghẽn QTV) cho Khách hàng/Khách vãng lai. Nếu họ hỏi tính năng vượt quyền, đặt outOfScopeRole=true và intentId=''.\n" +
-      "3. Chọn intentId CHỈ TỪ danh mục ĐƯỢC PHÉP của vai trò hiện tại để giao diện mở đúng nút thao tác.\n" +
-      "4. Nếu người dùng hỏi kinh nghiệm/gợi ý đi chơi Nha Trang theo thời tiết, sở thích, ngân sách, món ăn, hãy tư vấn thông minh từ 27 điểm đến & 19 DVĐK, đồng thời điền suggestedPrompt ngắn gọn để họ bấm tạo nháp lịch trình nếu phù hợp.";
+      "1. Trả lời thẳng, tự nhiên bằng số liệu thật (ví dụ khi Khách hàng hỏi 'tôi có bao nhiêu lịch trình', 'lịch trình của tôi đi những đâu', 'hạng thẻ của tôi', 'chi phí hết bao nhiêu' hoặc NV/QTV hỏi 'tổng doanh thu', 'top điểm đến', 'nhân viên nào nhiều lịch trình', 'tôi phụ trách mấy lịch trình'... hãy trả lời CHÍNH XÁC con số và danh sách trong phần DỮ LIỆU VẬN HÀNH, thay vì chỉ nói chung chung bảo người dùng tự mở màn hình).\n" +
+      "2. BẢO MẬT & QUYỀN RIÊNG TƯ TUYỆT ĐỐI: Không bao giờ tiết lộ mật khẩu, mã băm, API key, SĐT, Gmail, ngày sinh, địa chỉ hay dữ liệu cá nhân của người dùng khác. Khách hàng tuyệt đối không xem được dữ liệu của khách khác hay báo cáo nội bộ công ty.\n" +
+      "3. Chọn intentId CHỈ TỪ danh mục ĐƯỢC PHÉP của vai trò hiện tại để đính kèm nút mở nhanh hữu ích.\n" +
+      "4. Tuyệt đối không bịa số liệu hoặc mã lịch trình không có trong dữ liệu được cấp.";
 
     promptText = [
       `VAI TRÒ HIỆN TẠI: ${roleKey} (${roleNames[roleKey]})`,
       `MÀN HÌNH ĐANG MỞ: ${curView || "overview"}`,
+      `DỮ LIỆU VẬN HÀNH TRONG PHẠM VI QUYỀN:\n${scopedSnapshot.promptText}`,
       `DANH MỤC INTENT ĐƯỢC PHÉP:\n${allowedIntents}`,
       `DỮ LIỆU CÔNG KHAI:\n${catalogText}`,
       historyArr ? `NGỮ CẢNH HỘI THOẠI GẦN ĐÂY:\n${historyArr}` : "",
@@ -395,6 +661,15 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
     ]
       .filter(Boolean)
       .join("\n\n");
+  }
+
+  if (!apiKey) {
+    return {
+      source: "fallback",
+      fallbackReason: "no_api_key",
+      model: "",
+      scopedMeta: scopedSnapshot.scopedMeta,
+    };
   }
 
   let res = await callGeminiInteractions({
@@ -407,8 +682,6 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
     timeoutMs,
   });
 
-  // If primary model is missing or temporarily overloaded (503 / timeout / api_error), try secondary Flash-Lite once
-  // Note: On quota_exceeded (HTTP 429 / RESOURCE_EXHAUSTED) or auth_error, immediately switch to internal NLU fallback.
   const canTrySecondary =
     !res.ok &&
     primaryModel !== SECONDARY_FALLBACK_MODEL &&
@@ -430,6 +703,7 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
       source: "fallback",
       fallbackReason: res.fallbackReason || "api_error",
       model: primaryModel,
+      scopedMeta: scopedSnapshot.scopedMeta,
     };
   }
 
