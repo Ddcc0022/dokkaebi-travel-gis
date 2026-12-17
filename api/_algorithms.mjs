@@ -871,7 +871,9 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
       : [];
   const cats = wantedCatList.length ? new Set(wantedCatList) : null;
   const avoidOutdoor = Boolean(opts.avoidOutdoor);
-  const wantedServiceTypes = Array.isArray(opts.wantedServiceTypes) ? opts.wantedServiceTypes.map(String) : [];
+  const noServices = Boolean(opts.noServices);
+  const wantedServiceTypes = noServices ? [] : (Array.isArray(opts.wantedServiceTypes) ? opts.wantedServiceTypes.map(String) : []);
+  const excludedServiceTypes = Array.isArray(opts.excludedServiceTypes) ? opts.excludedServiceTypes.map(String) : [];
   const kwText = String(opts.preferenceText || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -955,15 +957,16 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
     extra.push({ MaDDDV: picked.MaDDDV, SoLuongVeDDDV: tickets, dvDiKems: [] });
   }
 
-  // 3. Smart Accompanying Services (DVDiKem) Knapsack matching wanted services & budget range [minBudget, maxBudget]
+  // 3. Smart Accompanying Services (DVDiKem) Knapsack — skipped completely when noServices ("không dịch vụ đi kèm")
   const combined = [...existing, ...extra];
   const partnersList = Object.values(partnerById || {});
-  if (combined.length && partnersList.length) {
+  if (!noServices && combined.length && partnersList.length) {
     const usedDvIds = new Set();
     for (const st of combined) {
       if (Array.isArray(st.dvDiKems)) st.dvDiKems.forEach((x) => usedDvIds.add(x.MaDVDK));
     }
     const normStr = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").toLowerCase();
+    const exclSvNorm = excludedServiceTypes.map((x) => normStr(x)).filter(Boolean);
 
     // Score (stop, partner) pairs
     const tryAttachService = (matchFn) => {
@@ -976,6 +979,8 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
         if (stDv.length >= 2) continue;
         for (const p of partnersList) {
           if (usedDvIds.has(p.MaDVDK)) continue;
+          const ptAll = normStr(`${p.TenLoaiDVDK || ""} ${p.TenDVDK || ""}`);
+          if (exclSvNorm.some((ex) => ptAll.includes(ex))) continue;
           const cost = toNum(p.ChiPhi, 0);
           if (cost <= 0) continue;
           if (maxBudget > 0 && curSpend + cost > maxBudget) continue;

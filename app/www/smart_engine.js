@@ -252,15 +252,31 @@
       }
     }
 
-    // Companion Services ("thue xe", "cano", "hdv", "khach san", "spa")
+    // Companion Services ("thue xe", "cano", "hdv", "khach san", "spa") & Negative Service Exclusions ("khong dich vu di kem", "khong spa")
+    const noServices = /\b(khong|bo|bo qua|tranh|mien|dung)\s*(?:can|dung|thue|dat|kem|co|di)?\s*(dich vu di kem|dich vu kem|dv di kem|dvdk|dich vu|phu tro)\b|\bchi\s*(?:di\s*)?(?:tham quan|tien ve|ve)\b/.test(norm);
+    const SERVICE_RULES = [
+      { label: "Thuê xe máy", re: /\bthue xe may\b|\bxe may\b/ },
+      { label: "Xe đưa đón", re: /\bxe dua don\b|\bthue xe\b/ },
+      { label: "Thuê cano", re: /\bcano\b|\btau\b/ },
+      { label: "Hướng dẫn viên", re: /\bhuong dan vien\b|\bhdv\b/ },
+      { label: "Phòng khách sạn", re: /\bkhach san\b|\bresort\b|\bluu tru\b/ },
+      { label: "Đặt bàn nhà hàng", re: /\bdat ban\b/ },
+      { label: "Spa - massage", re: /\bspa\b|\bmassage\b/ }
+    ];
     const wantedServiceTypes = [];
-    if (/\bthue xe may\b|\bxe may\b/.test(posText)) wantedServiceTypes.push("Thuê xe máy");
-    if (/\bxe dua don\b|\bthue xe\b/.test(posText)) wantedServiceTypes.push("Xe đưa đón");
-    if (/\bcano\b|\btau\b/.test(posText)) wantedServiceTypes.push("Thuê cano");
-    if (/\bhuong dan vien\b|\bhdv\b/.test(posText)) wantedServiceTypes.push("Hướng dẫn viên");
-    if (/\bkhach san\b|\bresort\b|\bluu tru\b/.test(posText)) wantedServiceTypes.push("Phòng khách sạn");
-    if (/\bdat ban\b|\bnha hang\b/.test(posText)) wantedServiceTypes.push("Đặt bàn nhà hàng");
-    if (/\bspa\b|\bmassage\b/.test(posText)) wantedServiceTypes.push("Spa - massage");
+    const excludedServiceTypes = [];
+    if (noServices) {
+      if (!excludeLabels.includes("Dịch vụ đi kèm")) excludeLabels.push("Dịch vụ đi kèm");
+    } else {
+      for (const sr of SERVICE_RULES) {
+        if (negText && sr.re.test(negText)) {
+          excludedServiceTypes.push(sr.label);
+          if (!excludeLabels.includes(sr.label)) excludeLabels.push(sr.label);
+        } else if (sr.re.test(posText) || (sr.label === "Đặt bàn nhà hàng" && /\bnha hang\b/.test(posText))) {
+          wantedServiceTypes.push(sr.label);
+        }
+      }
+    }
 
     const avoidOutdoor = /\b(tranh nang|trong nha|so mua|tranh mua)\b/.test(norm);
     const endD = new Date(startD.getTime() + (days - 1) * 86400000);
@@ -281,7 +297,9 @@
       excludedCategories: excludedCats,
       pinnedIds,
       excludedIds,
+      noServices,
       wantedServiceTypes,
+      excludedServiceTypes,
       avoidOutdoor,
       desireLabels,
       excludeLabels,
@@ -388,13 +406,19 @@
       pts.push("109.1943 12.2451");
     }
 
-    // Match DVDiKem offline if minBudget > spend or wantedServiceTypes specified
-    if ((parsed.minBudget > spend || (parsed.wantedServiceTypes || []).length) && items.length && dvs.length) {
+    // Match DVDiKem offline only when user did NOT disable companion services
+    if (!parsed.noServices && (parsed.minBudget > spend || (parsed.wantedServiceTypes || []).length) && items.length && dvs.length) {
+      const exclSvNorm = (parsed.excludedServiceTypes || []).map((x) => normVnText(x));
       const usedDv = new Set();
       let g = 0;
       while ((spend < parsed.minBudget || g < (parsed.wantedServiceTypes || []).length) && g < 6) {
         g++;
-        const candDv = dvs.find((p) => !usedDv.has(p.MaDVDK) && Number(p.ChiPhi || 0) > 0 && (!parsed.maxBudget || spend + Number(p.ChiPhi) <= parsed.maxBudget));
+        const candDv = dvs.find((p) => {
+          if (usedDv.has(p.MaDVDK) || Number(p.ChiPhi || 0) <= 0) return false;
+          if (parsed.maxBudget && spend + Number(p.ChiPhi) > parsed.maxBudget) return false;
+          const pt = normVnText(`${p.TenLoaiDVDK || ""} ${p.TenDVDK || ""}`);
+          return !exclSvNorm.some((ex) => pt.includes(ex));
+        });
         if (!candDv) break;
         usedDv.add(candDv.MaDVDK);
         items[0].dvDiKems.push({ MaDVDK: candDv.MaDVDK, SoLuongDVDK: 1 });
@@ -439,7 +463,9 @@
         excludedCategories: parsed.excludedCategories,
         pinnedIds: parsed.pinnedIds,
         excludedIds: parsed.excludedIds,
+        noServices: parsed.noServices,
         wantedServiceTypes: parsed.wantedServiceTypes,
+        excludedServiceTypes: parsed.excludedServiceTypes,
         avoidOutdoor: parsed.avoidOutdoor,
         preferenceText: parsed.preferenceText,
         weatherByDate: wData?.days || null,
