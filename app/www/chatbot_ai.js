@@ -1136,7 +1136,7 @@
     }
     const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 9500) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
     try {
       const resp = await fetch(buildAiUrl("/api/ai/assist"), {
         method: "POST",

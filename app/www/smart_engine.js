@@ -437,7 +437,7 @@
   async function tryGeminiExtractPrompt(rawPrompt, baseParsed) {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 6500) : null;
     try {
       const headers = { "Content-Type": "application/json; charset=utf-8" };
       try {

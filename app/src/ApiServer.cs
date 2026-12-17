@@ -211,7 +211,7 @@ namespace DokkaebiApp
                 string target = _cloudBaseUrl + (ctx.Request.RawUrl ?? rawPath);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(target);
                 req.Method = method;
-                int timeoutMs = rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ? 13000 : 4500;
+                int timeoutMs = rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ? 18000 : 4500;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.KeepAlive = true;

@@ -12,7 +12,8 @@
 import { loadGisDataset } from "./_gis_engine.mjs";
 
 const DEFAULT_API_BASE = "https://generativelanguage.googleapis.com";
-const DEFAULT_MODEL = "gemini-4-hydrogen";
+const DEFAULT_MODEL = "gemini-3.1-flash-lite";
+const SECONDARY_FALLBACK_MODEL = "gemini-3.5-flash-lite";
 const VALID_INTENT_IDS = [
   "",
   "ITIN_CREATE",
@@ -58,7 +59,7 @@ const CHAT_RESPONSE_SCHEMA = {
     },
     suggestedPrompt: {
       type: "string",
-      description: "Nếu người dùng đang mô tả nhu cầu đi chơi / lập lịch trình cụ thể và có quyền tạo lịch trình, tóm tắt thành 1 câu prompt chuẩn để nút Tạo nháp AI chạy ngay (ví dụ: '2 ngày, kinh phí 2 triệu, ẩm thực, biển đảo'); nếu không thì để chuỗi rỗng ''.",
+      description: "CHỈ điền khi người dùng thật sự yêu cầu gợi ý/lập lịch trình chuyến đi cụ thể (có số ngày, kinh phí hoặc sở thích điểm đến), tóm tắt ngắn dạng prompt (ví dụ: '2 ngày, kinh phí 2 triệu, ẩm thực, biển đảo'). Với câu hỏi hướng dẫn tính năng/xuất file/chia sẻ/QR thì BẮT BUỘC để chuỗi rỗng ''.",
     },
     outOfScopeRole: {
       type: "boolean",
@@ -226,10 +227,13 @@ function classifyHttpFailure(status, errText = "") {
   if (status === 404) {
     return { reason: "model_not_found", cooldownMs: 0 };
   }
+  if (status === 503 || low.includes("service_unavailable") || low.includes("high demand")) {
+    return { reason: "service_unavailable", cooldownMs: 30000 };
+  }
   return { reason: "api_error", cooldownMs: 0 };
 }
 
-async function callGeminiInteractions({ apiKey, apiBase, model, systemInstruction, promptText, responseSchema, timeoutMs = 8500 }) {
+async function callGeminiInteractions({ apiKey, apiBase, model, systemInstruction, promptText, responseSchema, timeoutMs = 12000 }) {
   const cooldownKey = `${apiBase}::${model}`;
   const blocked = QUOTA_COOLDOWN.get(cooldownKey);
   if (blocked && Date.now() < blocked.until) {
@@ -353,11 +357,11 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
   let systemInstruction = "";
   let promptText = "";
   let schema = CHAT_RESPONSE_SCHEMA;
-  let timeoutMs = 8500;
+  let timeoutMs = 12000;
 
   if (mode === "prompt_extract") {
     schema = PROMPT_EXTRACT_SCHEMA;
-    timeoutMs = 4500;
+    timeoutMs = 6000;
     systemInstruction =
       "Bạn là bộ trích xuất tham số du lịch Nha Trang cho Dokkaebi Travel. " +
       "Chuyển câu mô tả tự nhiên của người dùng thành JSON đúng schema. " +
@@ -403,12 +407,17 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
     timeoutMs,
   });
 
-  // If custom/default model name returned 404, try lightweight fallback once
-  if (!res.ok && res.fallbackReason === "model_not_found" && primaryModel !== "gemini-3.5-flash-lite") {
+  // If primary model is missing or temporarily overloaded (503 / timeout / api_error), try secondary Flash-Lite once
+  // Note: On quota_exceeded (HTTP 429 / RESOURCE_EXHAUSTED) or auth_error, immediately switch to internal NLU fallback.
+  const canTrySecondary =
+    !res.ok &&
+    primaryModel !== SECONDARY_FALLBACK_MODEL &&
+    ["model_not_found", "service_unavailable", "timeout", "api_error"].includes(res.fallbackReason);
+  if (canTrySecondary) {
     res = await callGeminiInteractions({
       apiKey,
       apiBase,
-      model: "gemini-3.5-flash-lite",
+      model: SECONDARY_FALLBACK_MODEL,
       systemInstruction,
       promptText,
       responseSchema: schema,
