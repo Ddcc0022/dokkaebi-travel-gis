@@ -31,6 +31,7 @@ import {
   timeToMin,
 } from "./_algorithms.mjs";
 import * as svc from "./_service.mjs";
+import { getGeminiStatus, runHybridGeminiAssist } from "./_gemini.mjs";
 
 const WEATHER_CACHE = new Map();
 async function fetchNhaTrangWeather(fromIso, toIso) {
@@ -1122,6 +1123,15 @@ export default async function handler(req, res) {
           stats: await svc.getStats(db, sess, qGet(q, "code") || "TK01", qGet(q, "from"), qGet(q, "to"), qGet(q, "year")),
         },
       });
+    }
+
+    // Hybrid AI Assistant (Google Gemini Interactions + automatic NLU fallback)
+    if (path === "/api/ai/status" && method === "GET") {
+      return reply(200, { ok: true, data: getGeminiStatus() });
+    }
+    if (path === "/api/ai/assist" && method === "POST") {
+      const data = await runHybridGeminiAssist(db, sess, body);
+      return reply(200, { ok: true, data });
     }
 
     throw new ApiError(`Không tìm thấy endpoint: ${method} ${path}`, 404);

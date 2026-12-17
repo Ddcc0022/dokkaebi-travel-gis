@@ -1113,6 +1113,130 @@
   }
 
   const chatMessages = [];
+  let isAiSending = false;
+  let _statusCache = { ts: 0, data: null };
+
+  function buildAiUrl(path) {
+    if (typeof resolveApiUrl === "function") return resolveApiUrl(path);
+    return path;
+  }
+
+  function buildAiHeaders() {
+    const h = { "Content-Type": "application/json; charset=utf-8" };
+    try {
+      const tok = typeof getAuthToken === "function" ? getAuthToken() : localStorage.getItem("dkt_auth_token");
+      if (tok) h["X-Dkt-Token"] = tok;
+    } catch {}
+    return h;
+  }
+
+  async function fetchHybridAssist(query, historySlice) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return { source: "fallback", fallbackReason: "offline" };
+    }
+    const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 9500) : null;
+    try {
+      const resp = await fetch(buildAiUrl("/api/ai/assist"), {
+        method: "POST",
+        headers: buildAiHeaders(),
+        credentials: "include",
+        signal: ctrl ? ctrl.signal : undefined,
+        body: JSON.stringify({
+          query,
+          curView,
+          mode: "chat",
+          history: historySlice,
+        }),
+      });
+      if (!resp.ok) return { source: "fallback", fallbackReason: "api_error" };
+      const json = await resp.json();
+      if (!json?.ok || !json?.data) return { source: "fallback", fallbackReason: "api_error" };
+      return json.data;
+    } catch (err) {
+      const msg = String(err?.name || err?.message || "");
+      return {
+        source: "fallback",
+        fallbackReason: msg.includes("Abort") ? "timeout" : "network_error",
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function updateEnginePill(label, title) {
+    const el = document.getElementById("dktAiEnginePill");
+    if (!el) return;
+    el.textContent = label;
+    if (title) el.title = title;
+  }
+
+  async function syncEngineStatusPill(force = false) {
+    const now = Date.now();
+    if (!force && _statusCache.data && now - _statusCache.ts < 20000) return;
+    try {
+      const resp = await fetch(buildAiUrl("/api/ai/status"), {
+        method: "GET",
+        headers: buildAiHeaders(),
+        credentials: "include",
+      });
+      if (!resp.ok) return;
+      const json = await resp.json();
+      const d = json?.data;
+      if (!d) return;
+      _statusCache = { ts: now, data: d };
+      if (d.hybridReady) {
+        updateEnginePill("Gemini AI", `Đang bật ${d.model || "Gemini 4"} (tự chuyển NLU nội bộ khi hết quota)`);
+      } else if (d.cooldownReason === "quota_exceeded") {
+        updateEnginePill("NLU nội bộ (Hết quota)", "Gemini đã hết quota — tự động dùng chatbot NLU nội bộ");
+      } else {
+        updateEnginePill("NLU nội bộ", "Chế độ chatbot NLU nội bộ 4 tầng (sẵn sàng nâng cấp Gemini khi cấu hình khóa)");
+      }
+    } catch {}
+  }
+
+  function buildActionsForGeminiReply(aiRes, key, label, s, curView) {
+    const actions = [];
+    const seenLabels = new Set();
+    const pushAct = (act) => {
+      if (!act || !act.label || seenLabels.has(act.label)) return;
+      seenLabels.add(act.label);
+      actions.push(act);
+    };
+
+    const sp = String(aiRes.suggestedPrompt || "").trim();
+    if (sp && (key === "ADMIN" || key === "NV" || key === "KH")) {
+      pushAct({
+        label: "AI Tạo ngay bản nháp Lịch trình",
+        icon: "sparkles",
+        cls: "btn-teal",
+        run: async () => {
+          if (typeof window.generateSmartDraftFromPrompt !== "function") return;
+          await window.generateSmartDraftFromPrompt(sp);
+          navigate("itineraries", "RESTORE_DRAFT");
+          showToast("AI đã dựng nháp lịch trình gợi ý!", "ok");
+        },
+      });
+    }
+
+    for (const id of [aiRes.intentId, aiRes.secondaryIntentId]) {
+      if (!id) continue;
+      const intentObj = INTENTS.find((it) => it.id === id);
+      if (!intentObj) continue;
+      const built = intentObj.buildReply({ key, label, s, curView, trace: "" });
+      for (const a of built?.actions || []) {
+        if (actions.length >= 4) break;
+        pushAct(a);
+      }
+    }
+
+    if (!actions.length && aiRes.outOfScopeRole) {
+      const g = buildGreeting(key, label, s, curView);
+      for (const a of (g.actions || []).slice(0, 2)) pushAct(a);
+    }
+    return actions.slice(0, 4);
+  }
 
   function formatMsgHtml(text) {
     const safe = (typeof esc === "function") ? esc(text) : String(text).replace(/</g, "&lt;");
@@ -1139,8 +1263,13 @@
       return `<button type="button" class="btn btn-xs ${a.cls || "btn-primary"} ai-act-btn" data-ai-act="${id}">${ic} ${typeof esc === "function" ? esc(a.label) : a.label}</button>`;
     }).join("");
 
+    const badgeHtml = replyObj.badge
+      ? `<div class="ai-msg-badge ${typeof esc === "function" ? esc(replyObj.badgeCls || "internal") : "internal"}">${typeof esc === "function" ? esc(replyObj.badge) : replyObj.badge}</div>`
+      : "";
+
     row.innerHTML = `
       <div class="ai-msg-bubble ${role === "user" ? "user" : "bot"}">
+        ${badgeHtml}
         <div class="ai-msg-text">${formatMsgHtml(replyObj.text || "")}</div>
         ${acts ? `<div class="ai-msg-actions">${acts}</div>` : ""}
       </div>`;
@@ -1150,14 +1279,79 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  function sendUserText(text) {
+  async function sendUserText(text) {
     const t = String(text || "").trim();
-    if (!t) return;
+    if (!t || isAiSending) return;
+    isAiSending = true;
+
+    const historySlice = chatMessages
+      .slice(-4)
+      .map((m) => ({ role: m.role, text: String(m.text || "").slice(0, 180) }));
+
     appendMessage("user", { text: t });
     const inp = document.getElementById("dktAiInput");
+    const btn = document.getElementById("dktAiSendBtn");
     if (inp) inp.value = "";
-    const reply = analyzeUserQuery(t);
-    appendMessage("bot", reply);
+    if (btn) btn.disabled = true;
+
+    const log = document.getElementById("dktAiMsgList");
+    let typingRow = null;
+    if (log) {
+      typingRow = document.createElement("div");
+      typingRow.id = "dktAiTypingRow";
+      typingRow.className = "ai-msg-row bot";
+      typingRow.innerHTML = `<div class="ai-msg-bubble bot"><div class="ai-msg-text">Đang phân tích ngữ nghĩa...</div></div>`;
+      log.appendChild(typingRow);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    try {
+      const hybridRes = await fetchHybridAssist(t, historySlice);
+      if (typingRow && typingRow.parentNode) typingRow.parentNode.removeChild(typingRow);
+
+      const { key, label, s } = getRoleInfo();
+      const curView = (typeof state !== "undefined" && state.view) ? state.view : "login";
+
+      if (hybridRes && hybridRes.source === "gemini" && hybridRes.answer) {
+        updateEnginePill("Gemini AI", `Đang bật ${hybridRes.model || "Gemini 4"} (tự chuyển NLU nội bộ khi hết quota)`);
+        const actions = buildActionsForGeminiReply(hybridRes, key, label, s, curView);
+        appendMessage("bot", {
+          text: hybridRes.answer,
+          actions,
+          badge: "✨ Gemini AI",
+          badgeCls: "gemini",
+        });
+        return;
+      }
+
+      const reason = hybridRes?.fallbackReason || "internal";
+      const reply = analyzeUserQuery(t);
+      let badge = "Chatbot NLU nội bộ";
+      let badgeCls = "internal";
+      let prefixNote = "";
+
+      if (reason === "quota_exceeded") {
+        badge = "⚡ Tự động chuyển Chatbot nội bộ (Hết quota Gemini)";
+        badgeCls = "fallback-warn";
+        prefixNote = "Gemini đã hết quota lượt dùng hôm nay, hệ thống tự động dùng trợ lý NLU nội bộ:\n";
+        updateEnginePill("NLU nội bộ (Hết quota)", "Gemini đã hết quota — tự động dùng chatbot NLU nội bộ");
+      } else if (reason === "timeout" || reason === "network_error" || reason === "api_error" || reason === "auth_error") {
+        badge = "Chatbot NLU nội bộ (Dự phòng tự động)";
+        badgeCls = "fallback";
+      }
+
+      appendMessage("bot", {
+        ...reply,
+        text: prefixNote ? `${prefixNote}${reply.text || ""}` : reply.text,
+        badge,
+        badgeCls,
+      });
+    } finally {
+      if (typingRow && typingRow.parentNode) typingRow.parentNode.removeChild(typingRow);
+      isAiSending = false;
+      if (btn) btn.disabled = false;
+      if (inp && document.getElementById("dktAiPanel")?.classList.contains("open")) inp.focus();
+    }
   }
 
   function closeAiPanel() {
@@ -1171,6 +1365,7 @@
     const fab = document.getElementById("dktAiFab");
     if (!panel) return;
     refreshAiContextUi();
+    syncEngineStatusPill(false);
     panel.classList.add("open");
     fab?.classList.add("active");
     if (chatMessages.length === 0) {
@@ -1229,7 +1424,7 @@
           <div style="display:flex;align-items:center;gap:9px;min-width:0">
             <div class="ai-avatar">${typeof ico === "function" ? ico("sparkles", 17) : "AI"}</div>
             <div style="min-width:0">
-              <div class="ai-head-title">Trợ lý AI Dokkaebi</div>
+              <div class="ai-head-title">Trợ lý AI Dokkaebi <span class="ai-engine-pill" id="dktAiEnginePill">Hybrid AI</span></div>
               <div class="ai-head-sub" id="dktAiContextBadge">Đang sẵn sàng hỗ trợ</div>
             </div>
           </div>

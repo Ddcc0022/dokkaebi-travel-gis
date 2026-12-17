@@ -434,10 +434,63 @@
     };
   }
 
+  async function tryGeminiExtractPrompt(rawPrompt, baseParsed) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+    try {
+      const headers = { "Content-Type": "application/json; charset=utf-8" };
+      try {
+        const tok = typeof getAuthToken === "function" ? getAuthToken() : localStorage.getItem("dkt_auth_token");
+        if (tok) headers["X-Dkt-Token"] = tok;
+      } catch {}
+      const url = typeof resolveApiUrl === "function" ? resolveApiUrl("/api/ai/assist") : "/api/ai/assist";
+      const resp = await fetch(url, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        signal: ctrl ? ctrl.signal : undefined,
+        body: JSON.stringify({ mode: "prompt_extract", query: rawPrompt }),
+      });
+      if (!resp.ok) return null;
+      const json = await resp.json();
+      const d = json?.data;
+      if (!json?.ok || d?.source !== "gemini" || !d.extracted) return null;
+      return d.extracted;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function generateSmartDraftFromPrompt(rawPrompt) {
     if (!state.lookups && typeof refreshLookups === "function") await refreshLookups();
     const lookups = state.lookups || {};
     const parsed = parseItineraryPrompt(rawPrompt, lookups);
+
+    // Hybrid Gemini enhancement for subtle/open phrasing (auto-falls back to local parser on quota/offline)
+    const gem = await tryGeminiExtractPrompt(rawPrompt, parsed);
+    if (gem) {
+      if (!parsed.categories?.length && Array.isArray(gem.categories) && gem.categories.length) {
+        parsed.categories = gem.categories.filter((c) => ["AT", "BD", "TB", "DT", "GT", "MS"].includes(c));
+      }
+      if (Array.isArray(gem.excludedCategories) && gem.excludedCategories.length) {
+        const set = new Set([...(parsed.excludedCategories || []), ...gem.excludedCategories]);
+        parsed.excludedCategories = Array.from(set).filter((c) => ["AT", "BD", "TB", "DT", "GT", "MS"].includes(c));
+      }
+      if (gem.avoidOutdoor) parsed.avoidOutdoor = true;
+      if (gem.noServices) parsed.noServices = true;
+      if (!parsed.maxBudget && Number(gem.maxBudget) > 0) parsed.maxBudget = Number(gem.maxBudget);
+      if (!parsed.minBudget && Number(gem.minBudget) > 0) parsed.minBudget = Number(gem.minBudget);
+      if (gem.transportMode && ["car", "motorbike", "taxi", "walk"].includes(gem.transportMode) && !/\b(o to|xe may|taxi|di bo)\b/.test(normVnText(rawPrompt))) {
+        parsed.transportMode = gem.transportMode;
+      }
+      if (gem.pacing && ["relaxed", "balanced", "packed"].includes(gem.pacing) && !/\b(nhe nhang|thu gian|nhieu diem)\b/.test(normVnText(rawPrompt))) {
+        parsed.pacing = gem.pacing;
+      }
+    }
+
     const s = state.session || {};
     const maKH = s.isKH && s.maKH ? s.maKH : (lookups.khachHang?.[0]?.MaKH || "");
 

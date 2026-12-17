@@ -211,8 +211,9 @@ namespace DokkaebiApp
                 string target = _cloudBaseUrl + (ctx.Request.RawUrl ?? rawPath);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(target);
                 req.Method = method;
-                req.Timeout = 4500;
-                req.ReadWriteTimeout = 4500;
+                int timeoutMs = rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ? 13000 : 4500;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
                 req.KeepAlive = true;
                 req.AllowAutoRedirect = false;
 
@@ -743,6 +744,26 @@ namespace DokkaebiApp
             // Stats & Reports
             if (path == "/api/stats" && method == "GET") return _svc.GetStats(q["code"], q["from"], q["to"], q["year"]);
             if ((path == "/api/reports" || path == "/api/report") && method == "GET") return _svc.GetReportData(q["type"], q["id"], q["code"], q["from"], q["to"], q["year"]);
+
+            // Offline fallback for Hybrid AI endpoint
+            if (path == "/api/ai/status" && method == "GET")
+            {
+                return new Dictionary<string, object>
+                {
+                    { "configured", false },
+                    { "hybridReady", false },
+                    { "cooldownReason", "offline" }
+                };
+            }
+            if (path == "/api/ai/assist" && method == "POST")
+            {
+                return new Dictionary<string, object>
+                {
+                    { "source", "fallback" },
+                    { "fallbackReason", "offline" },
+                    { "model", "" }
+                };
+            }
 
             throw new ApiException("Không tìm thấy endpoint: " + method + " " + path, 404);
         }
