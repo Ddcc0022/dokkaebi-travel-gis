@@ -626,6 +626,35 @@ namespace DokkaebiApp
             return GetSessionInfo();
         }
 
+        public void SyncCloudSession(Dictionary<string, object> user)
+        {
+            if (user == null)
+            {
+                Session = new SessionState();
+                return;
+            }
+            string role = S(user, "role");
+            string username = S(user, "username");
+            string identifier = SDef(user, "identifier", username);
+            if (string.IsNullOrEmpty(role) && string.IsNullOrEmpty(username) && string.IsNullOrEmpty(identifier))
+            {
+                Session = new SessionState();
+                return;
+            }
+            Session = new SessionState
+            {
+                Username = username,
+                Identifier = identifier,
+                Role = role,
+                Id = S(user, "id"),
+                MaNV = S(user, "maNV"),
+                MaKH = S(user, "maKH"),
+                HoTen = SDef(user, "hoTen", S(user, "name")),
+                Title = SDef(user, "title", role),
+                MaLoai = S(user, "maLoai")
+            };
+        }
+
         public object RegisterCustomer(Dictionary<string, object> body)
         {
             string rawUser = NormalizeUsername(SDef(body, "TenDangNhap", S(body, "username")));
@@ -852,15 +881,58 @@ namespace DokkaebiApp
             };
         }
 
-        public object DeleteUser(string maNV)
+        private static string PreviewIds(IEnumerable<string> ids, int max = 5)
+        {
+            var uniq = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var x in ids)
+            {
+                string s = (x ?? "").Trim();
+                if (!string.IsNullOrEmpty(s) && seen.Add(s)) uniq.Add(s);
+            }
+            if (uniq.Count <= max) return string.Join(", ", uniq);
+            return string.Join(", ", uniq.GetRange(0, max)) + ", ... (+" + (uniq.Count - max) + ")";
+        }
+
+        public object DeleteUser(string maNV, bool cascade = false)
         {
             RequireAdmin();
             maNV = (maNV ?? "").Trim();
             if (string.IsNullOrEmpty(maNV)) throw new ApiException("Vui lòng chọn Mã nhân viên cần xóa!");
             if (string.Equals(maNV, Session.MaNV, StringComparison.OrdinalIgnoreCase))
                 throw new ApiException("Không thể xóa tài khoản nhân viên đang đăng nhập!");
+
+            var target = _db.QueryOne("SELECT MaNV, MaLoaiNV FROM NhanVien WHERE MaNV=?", maNV);
+            if (target != null && string.Equals(Convert.ToString(target["MaLoaiNV"] ?? ""), "LNV01", StringComparison.OrdinalIgnoreCase))
+            {
+                int adminCount = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM NhanVien WHERE MaLoaiNV='LNV01'"), 0);
+                if (adminCount <= 1) throw new ApiException("Không thể xóa Quản trị viên cuối cùng của hệ thống!", 400);
+            }
+
+            var trips = _db.Query("SELECT MaLT FROM LichTrinh WHERE MaNV=? ORDER BY MaLT", maNV);
+            var ltIds = new List<string>();
+            foreach (var r in trips) ltIds.Add(Convert.ToString(r["MaLT"] ?? ""));
+
+            string reassignTo = Convert.ToString(_db.Scalar("SELECT MaNV FROM NhanVien WHERE MaNV=? AND MaNV<>?", Session.MaNV ?? "", maNV) ?? "");
+            if (string.IsNullOrEmpty(reassignTo))
+                reassignTo = Convert.ToString(_db.Scalar("SELECT MaNV FROM NhanVien WHERE MaNV<>? ORDER BY MaNV LIMIT 1", maNV) ?? "");
+
+            if (ltIds.Count > 0 && !cascade)
+                throw new ApiException("FK_LINKED:NhanVien: Nhân viên [" + maNV + "] đang phụ trách " + ltIds.Count + " lịch trình (" + PreviewIds(ltIds) + "). Nếu tiếp tục xóa, các lịch trình này sẽ được bàn giao cho [" + (reassignTo != "" ? reassignTo : "QTV") + "] và xóa tài khoản đăng nhập của " + maNV + ".", 409);
+
+            if (ltIds.Count > 0)
+            {
+                if (string.IsNullOrEmpty(reassignTo)) throw new ApiException("Không còn nhân viên khác để bàn giao lịch trình trước khi xóa.", 409);
+                _db.Execute("UPDATE LichTrinh SET MaNV=? WHERE MaNV=?", reassignTo, maNV);
+            }
+            _db.Execute("DELETE FROM sys_TaiKhoan WHERE MaNV=?", maNV);
             _db.Execute("DELETE FROM NhanVien WHERE MaNV=?", maNV);
-            return new Dictionary<string, object> { { "message", "Đã xóa nhân viên [" + maNV + "]." } };
+            return new Dictionary<string, object>
+            {
+                { "message", ltIds.Count > 0
+                    ? "Đã xóa nhân viên [" + maNV + "] và bàn giao " + ltIds.Count + " lịch trình cho [" + reassignTo + "]."
+                    : "Đã xóa nhân viên [" + maNV + "]." }
+            };
         }
 
         public object GetDashboard()
@@ -1327,12 +1399,29 @@ namespace DokkaebiApp
             };
         }
 
-        public object DeleteDestination(string ma)
+        public object DeleteDestination(string ma, bool cascade = false)
         {
             RequireStaffOrAdmin();
             if (string.IsNullOrWhiteSpace(ma)) throw new ApiException("Vui lòng chọn Mã điểm đến cần xóa!");
-            _db.Execute("DELETE FROM DiemDenDichVu WHERE MaDDDV=?", ma.Trim());
-            return new Dictionary<string, object> { { "message", "Đã xóa điểm đến [" + ma + "]." } };
+            ma = ma.Trim();
+            var refs = _db.Query("SELECT DISTINCT MaLT FROM ChiTietLichTrinh WHERE MaDDDV=? ORDER BY MaLT", ma);
+            var ltIds = new List<string>();
+            foreach (var r in refs) ltIds.Add(Convert.ToString(r["MaLT"] ?? ""));
+            if (ltIds.Count > 0 && !cascade)
+                throw new ApiException("FK_LINKED:DiemDenDichVu: Điểm đến [" + ma + "] đang nằm trong " + ltIds.Count + " lịch trình (" + PreviewIds(ltIds) + "). Nếu tiếp tục xóa, điểm dừng này (cùng dịch vụ đi kèm tại điểm đó) sẽ bị gỡ khỏi các lịch trình liên quan.", 409);
+
+            if (ltIds.Count > 0)
+            {
+                _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaDDDV=?", ma);
+                _db.Execute("DELETE FROM ChiTietLichTrinh WHERE MaDDDV=?", ma);
+            }
+            _db.Execute("DELETE FROM DiemDenDichVu WHERE MaDDDV=?", ma);
+            return new Dictionary<string, object>
+            {
+                { "message", ltIds.Count > 0
+                    ? "Đã xóa điểm đến [" + ma + "] và gỡ khỏi " + ltIds.Count + " lịch trình liên quan."
+                    : "Đã xóa điểm đến [" + ma + "]." }
+            };
         }
 
         // ------------------------------------------------------------------
@@ -1409,12 +1498,25 @@ namespace DokkaebiApp
             };
         }
 
-        public object DeletePartner(string id)
+        public object DeletePartner(string id, bool cascade = false)
         {
             RequireAdmin();
             if (string.IsNullOrWhiteSpace(id)) throw new ApiException("Vui lòng chọn Mã dịch vụ đi kèm cần xóa!");
-            _db.Execute("DELETE FROM DVDiKem WHERE MaDVDK=?", id.Trim());
-            return new Dictionary<string, object> { { "message", "Đã xóa đối tác dịch vụ [" + id + "]." } };
+            id = id.Trim();
+            var refs = _db.Query("SELECT MaLT FROM sys_ChiTietDVDK WHERE MaDVDK=? ORDER BY MaLT", id);
+            var ltIds = new List<string>();
+            foreach (var r in refs) ltIds.Add(Convert.ToString(r["MaLT"] ?? ""));
+            if (refs.Count > 0 && !cascade)
+                throw new ApiException("FK_LINKED:DVDiKem: Dịch vụ đi kèm [" + id + "] đang được thuê " + refs.Count + " lượt trong " + PreviewIds(ltIds) + ". Nếu tiếp tục xóa, các lượt thuê dịch vụ này sẽ bị gỡ bỏ.", 409);
+
+            if (refs.Count > 0) _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaDVDK=?", id);
+            _db.Execute("DELETE FROM DVDiKem WHERE MaDVDK=?", id);
+            return new Dictionary<string, object>
+            {
+                { "message", refs.Count > 0
+                    ? "Đã xóa đối tác [" + id + "] và gỡ " + refs.Count + " lượt thuê liên quan."
+                    : "Đã xóa đối tác dịch vụ [" + id + "]." }
+            };
         }
 
         public object GetWards()
@@ -1531,10 +1633,10 @@ namespace DokkaebiApp
                 "(SELECT COALESCE(SUM(COALESCE(c.SoLuongVeDDDV,1)*COALESCE(d.GiaVe,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV WHERE c.MaLT=lt.MaLT) AS TongTienVe, " +
                 "(SELECT COALESCE(SUM(COALESCE(s.SoLuongDVDK,0)*COALESCE(ldv.ChiPhi,0)),0) FROM sys_ChiTietDVDK s INNER JOIN DVDiKem dv ON s.MaDVDK=dv.MaDVDK INNER JOIN LoaiDVDK ldv ON dv.MaLoaiDVDK=ldv.MaLoaiDVDK WHERE s.MaLT=lt.MaLT) AS TongTienDVDK, " +
                 "(SELECT COALESCE(SUM(COALESCE(ldd.ThoiLuongThamQuan,0)),0) FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV INNER JOIN LoaiDDDV ldd ON d.MaLoaiDDDV=ldd.MaLoaiDDDV WHERE c.MaLT=lt.MaLT) AS TongThoiGianThamQuan " +
-                "FROM LichTrinh lt INNER JOIN NhanVien nv ON lt.MaNV=nv.MaNV WHERE lt.MaKH=? ORDER BY lt.NgayBD DESC, lt.MaLT DESC", maKH);
+                "FROM LichTrinh lt LEFT JOIN NhanVien nv ON lt.MaNV=nv.MaNV WHERE lt.MaKH=? ORDER BY lt.NgayBD DESC, lt.MaLT DESC", maKH);
             foreach (var t in trips) EnrichItineraryRow(t);
 
-            return new Dictionary<string, object> { { "customer", kh }, { "trips", trips } };
+            return new Dictionary<string, object> { { "customer", kh }, { "trips", trips }, { "itineraries", trips } };
         }
 
         public object SaveCustomer(Dictionary<string, object> body)
@@ -1604,12 +1706,32 @@ namespace DokkaebiApp
             };
         }
 
-        public object DeleteCustomer(string maKH)
+        public object DeleteCustomer(string maKH, bool cascade = false)
         {
             RequireStaffOrAdmin();
             if (string.IsNullOrWhiteSpace(maKH)) throw new ApiException("Vui lòng chọn Mã khách hàng cần xóa!");
-            _db.Execute("DELETE FROM KhachHang WHERE MaKH=?", maKH.Trim());
-            return new Dictionary<string, object> { { "message", "Đã xóa khách hàng [" + maKH + "]." } };
+            maKH = maKH.Trim();
+            var trips = _db.Query("SELECT MaLT FROM LichTrinh WHERE MaKH=? ORDER BY MaLT", maKH);
+            var ltIds = new List<string>();
+            foreach (var r in trips) ltIds.Add(Convert.ToString(r["MaLT"] ?? ""));
+            if (ltIds.Count > 0 && !cascade)
+                throw new ApiException("FK_LINKED:KhachHang: Khách hàng [" + maKH + "] đang có " + ltIds.Count + " lịch trình (" + PreviewIds(ltIds) + "). Nếu tiếp tục xóa, toàn bộ lịch trình và tài khoản đăng nhập của khách hàng này sẽ bị xóa vĩnh viễn.", 409);
+
+            foreach (var ltId in ltIds)
+            {
+                _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=?", ltId);
+                _db.Execute("DELETE FROM ChiTietLichTrinh WHERE MaLT=?", ltId);
+                try { _db.Execute("UPDATE sys_ViTriLive SET MaLT=NULL WHERE MaLT=?", ltId); } catch { }
+            }
+            if (ltIds.Count > 0) _db.Execute("DELETE FROM LichTrinh WHERE MaKH=?", maKH);
+            _db.Execute("DELETE FROM sys_TaiKhoan WHERE MaKH=?", maKH);
+            _db.Execute("DELETE FROM KhachHang WHERE MaKH=?", maKH);
+            return new Dictionary<string, object>
+            {
+                { "message", ltIds.Count > 0
+                    ? "Đã xóa khách hàng [" + maKH + "] cùng " + ltIds.Count + " lịch trình và tài khoản liên quan."
+                    : "Đã xóa khách hàng [" + maKH + "]." }
+            };
         }
 
         public object ExtendMembership(Dictionary<string, object> body)
@@ -1795,17 +1917,48 @@ namespace DokkaebiApp
             throw new ApiException("Danh mục không hợp lệ.", 404);
         }
 
-        public object DeleteCatalog(string table, string id)
+        public object DeleteCatalog(string table, string id, bool cascade = false)
         {
             RequireAdmin();
+            id = (id ?? "").Trim();
+            if (string.IsNullOrEmpty(id)) throw new ApiException("Vui lòng chọn mã mục cần xóa!", 400);
+            if (table == "NhanVien") return DeleteUser(id, cascade);
+            if (table == "DVDiKem") return DeletePartner(id, cascade);
+
+            if (table == "XaPhuong")
+            {
+                int nDD = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM DiemDenDichVu WHERE MaXP=?", id), 0);
+                int nDV = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM DVDiKem WHERE MaXP=?", id), 0);
+                if (nDD > 0 || nDV > 0)
+                    throw new ApiException("Không thể xóa Xã/Phường [" + id + "] vì đang có " + nDD + " điểm đến và " + nDV + " dịch vụ đi kèm thuộc khu vực này.", 409);
+            }
+            else if (table == "LoaiDDDV")
+            {
+                int n = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM DiemDenDichVu WHERE MaLoaiDDDV=?", id), 0);
+                if (n > 0) throw new ApiException("Không thể xóa Loại điểm đến [" + id + "] vì đang có " + n + " điểm đến sử dụng.", 409);
+            }
+            else if (table == "LoaiDVDK")
+            {
+                int n = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM DVDiKem WHERE MaLoaiDVDK=?", id), 0);
+                if (n > 0) throw new ApiException("Không thể xóa Loại dịch vụ [" + id + "] vì đang có " + n + " dịch vụ đi kèm sử dụng.", 409);
+            }
+            else if (table == "LoaiNV")
+            {
+                int n = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM NhanVien WHERE MaLoaiNV=?", id), 0);
+                if (n > 0) throw new ApiException("Không thể xóa Loại nhân viên [" + id + "] vì đang có " + n + " nhân viên sử dụng.", 409);
+            }
+            else if (table == "LoaiKH")
+            {
+                int n = TravelAlgorithms.IntVal(_db.Scalar("SELECT COUNT(*) FROM KhachHang WHERE MaLoaiKH=?", id), 0);
+                if (n > 0) throw new ApiException("Không thể xóa Hạng khách hàng [" + id + "] vì đang có " + n + " khách hàng thuộc hạng này.", 409);
+            }
+
             Dictionary<string, string> pks = new Dictionary<string, string>
             {
                 { "LoaiDDDV", "MaLoaiDDDV" }, { "XaPhuong", "MaXP" }, { "DVDiKem", "MaDVDK" },
                 { "NhanVien", "MaNV" }, { "LoaiDVDK", "MaLoaiDVDK" }, { "LoaiNV", "MaLoaiNV" }, { "LoaiKH", "MaLoaiKH" }
             };
             if (!pks.ContainsKey(table)) throw new ApiException("Danh mục không hợp lệ.", 404);
-            if (table == "NhanVien" && string.Equals(id, Session.MaNV, StringComparison.OrdinalIgnoreCase))
-                throw new ApiException("Không thể xóa tài khoản nhân viên đang đăng nhập!");
             _db.Execute("DELETE FROM " + table + " WHERE " + pks[table] + "=?", id);
             return new Dictionary<string, object> { { "message", "Đã xóa mục [" + id + "] khỏi danh mục." } };
         }
@@ -2304,9 +2457,19 @@ namespace DokkaebiApp
 
         public object DeleteItinerary(string maLT)
         {
-            RequireStaffOrAdmin();
+            if (Session.IsGuest || !Session.IsLoggedIn)
+                throw new ApiException("Không có quyền xóa lịch trình.", 403);
             if (string.IsNullOrWhiteSpace(maLT)) throw new ApiException("Vui lòng chọn Mã lịch trình cần xóa!");
-            _db.Execute("DELETE FROM LichTrinh WHERE MaLT=?", maLT.Trim());
+            maLT = maLT.Trim();
+            var ex = _db.QueryOne("SELECT MaLT, MaKH FROM LichTrinh WHERE MaLT=?", maLT);
+            if (ex == null) throw new ApiException("Không tìm thấy lịch trình " + maLT, 404);
+            if (Session.IsKH && !string.Equals(Convert.ToString(ex["MaKH"] ?? ""), Session.MaKH, StringComparison.OrdinalIgnoreCase))
+                throw new ApiException("Không có quyền xóa lịch trình người khác.", 403);
+
+            _db.Execute("DELETE FROM sys_ChiTietDVDK WHERE MaLT=?", maLT);
+            _db.Execute("DELETE FROM ChiTietLichTrinh WHERE MaLT=?", maLT);
+            try { _db.Execute("UPDATE sys_ViTriLive SET MaLT=NULL WHERE MaLT=?", maLT); } catch { }
+            _db.Execute("DELETE FROM LichTrinh WHERE MaLT=?", maLT);
             return new Dictionary<string, object> { { "message", "Đã xóa lịch trình [" + maLT + "]." } };
         }
 

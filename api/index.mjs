@@ -175,6 +175,169 @@ function sVal(obj, ...keys) {
   return v === null || v === undefined ? "" : String(v).trim();
 }
 
+function isCascadeReq(body, q) {
+  const bv = pick(body, "cascade");
+  const qv = q?.get("cascade");
+  return (
+    bv === true ||
+    bv === 1 ||
+    String(bv || "").toLowerCase() === "true" ||
+    String(bv || "") === "1" ||
+    qv === "1" ||
+    String(qv || "").toLowerCase() === "true"
+  );
+}
+
+function previewIdList(ids = [], max = 5) {
+  const uniq = [...new Set(ids.filter(Boolean))];
+  if (uniq.length <= max) return uniq.join(", ");
+  return `${uniq.slice(0, max).join(", ")}, ... (+${uniq.length - max})`;
+}
+
+async function deleteEntitySafe(db, tbl, rawId, { cascade = false, sess = {} } = {}) {
+  const id = String(rawId || "").trim();
+  if (!id) throw new ApiError(`Vui lòng chọn mã ${tbl} cần xóa!`, 400);
+
+  if (tbl === "KhachHang") {
+    const trips = await db.selectWhere("LichTrinh", { MaKH: id }, "MaLT");
+    if (trips.length > 0 && !cascade) {
+      throw new ApiError(
+        `FK_LINKED:KhachHang: Khách hàng [${id}] đang có ${trips.length} lịch trình (${previewIdList(trips.map((t) => t.MaLT))}). Nếu tiếp tục xóa, toàn bộ lịch trình và tài khoản đăng nhập của khách hàng này sẽ bị xóa vĩnh viễn.`,
+        409
+      );
+    }
+    for (const t of trips) {
+      await db.deleteWhere("sys_ChiTietDVDK", { MaLT: t.MaLT });
+      await db.deleteWhere("ChiTietLichTrinh", { MaLT: t.MaLT });
+      try { await db.updateWhere("sys_ViTriLive", { MaLT: t.MaLT }, { MaLT: null }); } catch {}
+    }
+    if (trips.length > 0) await db.deleteWhere("LichTrinh", { MaKH: id });
+    try { await db.deleteWhere("sys_TaiKhoan", { MaKH: id }); } catch {}
+    await db.deleteWhere("KhachHang", { MaKH: id });
+    return {
+      message: trips.length > 0
+        ? `Đã xóa khách hàng ${id} cùng ${trips.length} lịch trình và tài khoản liên quan.`
+        : `Đã xóa khách hàng ${id}.`,
+    };
+  }
+
+  if (tbl === "LichTrinh") {
+    if (sess.role !== "Quản trị viên" && sess.role !== "Nhân viên" && sess.role !== "Khách hàng") {
+      throw new ApiError("Không có quyền xóa lịch trình.", 403);
+    }
+    const ex = await db.selectOne("LichTrinh", { MaLT: id });
+    if (!ex) throw new ApiError(`Không tìm thấy lịch trình ${id}.`, 404);
+    if (sess.role === "Khách hàng" && ex.MaKH !== sess.maKH) {
+      throw new ApiError("Không có quyền xóa lịch trình người khác.", 403);
+    }
+    await db.deleteWhere("sys_ChiTietDVDK", { MaLT: id });
+    await db.deleteWhere("ChiTietLichTrinh", { MaLT: id });
+    try { await db.updateWhere("sys_ViTriLive", { MaLT: id }, { MaLT: null }); } catch {}
+    await db.deleteWhere("LichTrinh", { MaLT: id });
+    return { message: `Đã xóa lịch trình ${id}.` };
+  }
+
+  if (tbl === "DiemDenDichVu") {
+    const refs = await db.selectWhere("ChiTietLichTrinh", { MaDDDV: id }, "MaLT");
+    const ltIds = [...new Set(refs.map((r) => r.MaLT).filter(Boolean))];
+    if (ltIds.length > 0 && !cascade) {
+      throw new ApiError(
+        `FK_LINKED:DiemDenDichVu: Điểm đến [${id}] đang nằm trong ${ltIds.length} lịch trình (${previewIdList(ltIds)}). Nếu tiếp tục xóa, điểm dừng này (cùng dịch vụ đi kèm tại điểm đó) sẽ bị gỡ khỏi các lịch trình liên quan.`,
+        409
+      );
+    }
+    if (refs.length > 0) {
+      await db.deleteWhere("sys_ChiTietDVDK", { MaDDDV: id });
+      await db.deleteWhere("ChiTietLichTrinh", { MaDDDV: id });
+    }
+    await db.deleteWhere("DiemDenDichVu", { MaDDDV: id });
+    return {
+      message: ltIds.length > 0
+        ? `Đã xóa điểm đến ${id} và gỡ khỏi ${ltIds.length} lịch trình liên quan.`
+        : `Đã xóa điểm đến ${id}.`,
+    };
+  }
+
+  if (tbl === "DVDiKem") {
+    const refs = await db.selectWhere("sys_ChiTietDVDK", { MaDVDK: id }, "MaLT");
+    const ltIds = [...new Set(refs.map((r) => r.MaLT).filter(Boolean))];
+    if (refs.length > 0 && !cascade) {
+      throw new ApiError(
+        `FK_LINKED:DVDiKem: Dịch vụ đi kèm [${id}] đang được thuê ${refs.length} lượt trong ${ltIds.length} lịch trình (${previewIdList(ltIds)}). Nếu tiếp tục xóa, các lượt thuê dịch vụ này sẽ bị gỡ bỏ.`,
+        409
+      );
+    }
+    if (refs.length > 0) await db.deleteWhere("sys_ChiTietDVDK", { MaDVDK: id });
+    await db.deleteWhere("DVDiKem", { MaDVDK: id });
+    return {
+      message: refs.length > 0
+        ? `Đã xóa đối tác ${id} và gỡ ${refs.length} lượt thuê liên quan.`
+        : `Đã xóa đối tác ${id}.`,
+    };
+  }
+
+  if (tbl === "NhanVien") {
+    if (id === sess.maNV) throw new ApiError("Không thể xóa tài khoản đang đăng nhập.", 400);
+    const allNVs = await db.selectAll("NhanVien", "MaNV");
+    const targetNV = allNVs.find((n) => n.MaNV === id);
+    if (targetNV && targetNV.MaLoaiNV === "LNV01") {
+      const admins = allNVs.filter((n) => n.MaLoaiNV === "LNV01");
+      if (admins.length <= 1) throw new ApiError("Không thể xóa Quản trị viên cuối cùng của hệ thống!", 400);
+    }
+    const trips = await db.selectWhere("LichTrinh", { MaNV: id }, "MaLT");
+    const fallbackNV = allNVs.find((n) => n.MaNV === sess.maNV && n.MaNV !== id) || allNVs.find((n) => n.MaNV !== id);
+    const reassignTo = fallbackNV ? fallbackNV.MaNV : "";
+    if (trips.length > 0 && !cascade) {
+      throw new ApiError(
+        `FK_LINKED:NhanVien: Nhân viên [${id}] đang phụ trách ${trips.length} lịch trình (${previewIdList(trips.map((t) => t.MaLT))}). Nếu tiếp tục xóa, các lịch trình này sẽ được bàn giao cho [${reassignTo || "QTV"}] và xóa tài khoản đăng nhập của ${id}.`,
+        409
+      );
+    }
+    if (trips.length > 0) {
+      if (!reassignTo) throw new ApiError("Không còn nhân viên khác để bàn giao lịch trình trước khi xóa.", 409);
+      await db.updateWhere("LichTrinh", { MaNV: id }, { MaNV: reassignTo });
+    }
+    try { await db.deleteWhere("sys_TaiKhoan", { MaNV: id }); } catch {}
+    await db.deleteWhere("NhanVien", { MaNV: id });
+    return {
+      message: trips.length > 0
+        ? `Đã xóa nhân viên ${id} và bàn giao ${trips.length} lịch trình cho [${reassignTo}].`
+        : `Đã xóa nhân viên ${id}.`,
+    };
+  }
+
+  if (tbl === "XaPhuong") {
+    const [dd, dv] = await Promise.all([
+      db.selectWhere("DiemDenDichVu", { MaXP: id }),
+      db.selectWhere("DVDiKem", { MaXP: id }),
+    ]);
+    if (dd.length > 0 || dv.length > 0) {
+      throw new ApiError(`Không thể xóa Xã/Phường [${id}] vì đang có ${dd.length} điểm đến và ${dv.length} dịch vụ đi kèm thuộc khu vực này.`, 409);
+    }
+  } else if (tbl === "LoaiDDDV") {
+    const dd = await db.selectWhere("DiemDenDichVu", { MaLoaiDDDV: id });
+    if (dd.length > 0) throw new ApiError(`Không thể xóa Loại điểm đến [${id}] vì đang có ${dd.length} điểm đến sử dụng.`, 409);
+  } else if (tbl === "LoaiDVDK") {
+    const dv = await db.selectWhere("DVDiKem", { MaLoaiDVDK: id });
+    if (dv.length > 0) throw new ApiError(`Không thể xóa Loại dịch vụ [${id}] vì đang có ${dv.length} dịch vụ đi kèm sử dụng.`, 409);
+  } else if (tbl === "LoaiNV") {
+    const nv = await db.selectWhere("NhanVien", { MaLoaiNV: id });
+    if (nv.length > 0) throw new ApiError(`Không thể xóa Loại nhân viên [${id}] vì đang có ${nv.length} nhân viên sử dụng.`, 409);
+  } else if (tbl === "LoaiKH") {
+    const kh = await db.selectWhere("KhachHang", { MaLoaiKH: id });
+    if (kh.length > 0) throw new ApiError(`Không thể xóa Hạng khách hàng [${id}] vì đang có ${kh.length} khách hàng thuộc hạng này.`, 409);
+  }
+
+  const pkMap = {
+    XaPhuong: "MaXP", LoaiDDDV: "MaLoaiDDDV", DVDiKem: "MaDVDK", LoaiDVDK: "MaLoaiDVDK",
+    NhanVien: "MaNV", LoaiNV: "MaLoaiNV", LoaiKH: "MaLoaiKH",
+  };
+  const pk = pkMap[tbl];
+  if (!pk) throw new ApiError(`Bảng danh mục [${tbl}] không hợp lệ.`, 404);
+  await db.deleteWhere(tbl, { [pk]: id });
+  return { message: `Đã xóa ${id} khỏi ${tbl}.` };
+}
+
 export default async function handler(req, res) {
   res._corsHeaders = corsHeaders(req);
   const method = (req.method || "GET").toUpperCase();
@@ -381,9 +544,7 @@ export default async function handler(req, res) {
     if ((path === "/api/users/delete" && method === "POST") || (path.startsWith("/api/users/") && method === "DELETE")) {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa nhân viên.", 403);
       const id = path === "/api/users/delete" ? sVal(body, "MaNV", "id") : decodeURIComponent(path.slice("/api/users/".length));
-      if (id === sess.maNV) throw new ApiError("Không thể xóa tài khoản đang đăng nhập.", 400);
-      await db.deleteWhere("NhanVien", { MaNV: id });
-      return reply(200, { ok: true, data: { message: `Đã xóa nhân viên ${id}.` } });
+      return reply(200, { ok: true, data: await deleteEntitySafe(db, "NhanVien", id, { cascade: isCascadeReq(body, q), sess }) });
     }
 
     // 4. Destinations, Partners, Wards
@@ -402,8 +563,7 @@ export default async function handler(req, res) {
     if ((path === "/api/destinations/delete" && method === "POST") || (path.startsWith("/api/destinations/") && method === "DELETE")) {
       if (sess.role !== "Quản trị viên" && sess.role !== "Nhân viên") throw new ApiError("Không có quyền xóa điểm đến.", 403);
       const id = path === "/api/destinations/delete" ? sVal(body, "MaDDDV", "id") : decodeURIComponent(path.slice("/api/destinations/".length));
-      await db.deleteWhere("DiemDenDichVu", { MaDDDV: id });
-      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa điểm đến ${id}.` } });
+      return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, "DiemDenDichVu", id, { cascade: isCascadeReq(body, q), sess }) });
     }
 
     if (path === "/api/partners" && method === "GET") {
@@ -433,8 +593,7 @@ export default async function handler(req, res) {
     if ((path === "/api/partners/delete" && method === "POST") || (path.startsWith("/api/partners/") && method === "DELETE")) {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa đối tác.", 403);
       const id = path === "/api/partners/delete" ? sVal(body, "MaDVDK", "id") : decodeURIComponent(path.slice("/api/partners/".length));
-      await db.deleteWhere("DVDiKem", { MaDVDK: id });
-      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa đối tác ${id}.` } });
+      return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, "DVDiKem", id, { cascade: isCascadeReq(body, q), sess }) });
     }
 
     if (path === "/api/wards" && method === "GET") {
@@ -453,6 +612,11 @@ export default async function handler(req, res) {
       else await db.insert("XaPhuong", { MaXP: ma, TenXP: ten, ShapeXP: shape });
       return sendJson(res, 200, { ok: true, data: { message: `Đã lưu Xã/Phường ${ma}.` } });
     }
+    if ((path === "/api/wards/delete" && method === "POST") || (path.startsWith("/api/wards/") && method === "DELETE")) {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa Xã/Phường.", 403);
+      const id = path === "/api/wards/delete" ? sVal(body, "MaXP", "id") : decodeURIComponent(path.slice("/api/wards/".length));
+      return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, "XaPhuong", id, { cascade: isCascadeReq(body, q), sess }) });
+    }
 
     // 5. Customers
     if (path === "/api/customers" && method === "GET") {
@@ -467,8 +631,7 @@ export default async function handler(req, res) {
     if ((path === "/api/customers/delete" && method === "POST") || (path.startsWith("/api/customers/") && method === "DELETE")) {
       if (sess.role !== "Quản trị viên" && sess.role !== "Nhân viên") throw new ApiError("Không có quyền xóa khách hàng.", 403);
       const id = path === "/api/customers/delete" ? sVal(body, "MaKH", "id") : decodeURIComponent(path.slice("/api/customers/".length));
-      await db.deleteWhere("KhachHang", { MaKH: id });
-      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa khách hàng ${id}.` } });
+      return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, "KhachHang", id, { cascade: isCascadeReq(body, q), sess }) });
     }
     if (path.startsWith("/api/customers/") && method === "GET") {
       const id = path.endsWith("/detail")
@@ -498,6 +661,16 @@ export default async function handler(req, res) {
       }
       return sendJson(res, 200, { ok: true, data: await db.selectAll(tbl) });
     }
+    if (path.startsWith("/api/catalog/") && method === "DELETE") {
+      if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được xóa danh mục nền tảng.", 403);
+      const rest = path.slice("/api/catalog/".length);
+      const slash = rest.indexOf("/");
+      if (slash > 0) {
+        const tbl = rest.slice(0, slash);
+        const id = decodeURIComponent(rest.slice(slash + 1));
+        return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, tbl, id, { cascade: isCascadeReq(body, q), sess }) });
+      }
+    }
     if (path.startsWith("/api/catalog/") && method === "POST") {
       if (sess.role !== "Quản trị viên") throw new ApiError("Chỉ Quản trị viên mới được chỉnh sửa danh mục nền tảng.", 403);
       const isDel = path.endsWith("/delete");
@@ -511,8 +684,7 @@ export default async function handler(req, res) {
       if (!pk) throw new ApiError(`Bảng danh mục [${tbl}] không hợp lệ.`, 404);
       if (isDel) {
         const id = sVal(body, "id", pk);
-        await db.deleteWhere(tbl, { [pk]: id });
-        return sendJson(res, 200, { ok: true, data: { message: `Đã xóa ${id} khỏi ${tbl}.` } });
+        return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, tbl, id, { cascade: isCascadeReq(body, q), sess }) });
       }
       if (tbl === "LoaiDDDV" && toNum(pick(body, "ThoiLuongThamQuan"), 0) <= 0) {
         throw new ApiError("R8: Thời lượng tham quan phải > 0 phút!", 400);
@@ -845,10 +1017,7 @@ export default async function handler(req, res) {
     }
     if ((path === "/api/itineraries/delete" && method === "POST") || (path.startsWith("/api/itineraries/") && method === "DELETE")) {
       const id = path === "/api/itineraries/delete" ? sVal(body, "MaLT", "id") : decodeURIComponent(path.slice("/api/itineraries/".length));
-      const ex = await db.selectOne("LichTrinh", { MaLT: id });
-      if (ex && sess.role === "Khách hàng" && ex.MaKH !== sess.maKH) throw new ApiError("Không có quyền xóa lịch trình người khác.", 403);
-      await db.deleteWhere("LichTrinh", { MaLT: id });
-      return sendJson(res, 200, { ok: true, data: { message: `Đã xóa lịch trình ${id}.` } });
+      return sendJson(res, 200, { ok: true, data: await deleteEntitySafe(db, "LichTrinh", id, { cascade: true, sess }) });
     }
     if (path === "/api/smart/weather" && method === "GET") {
       const w = await fetchNhaTrangWeather(qGet(q, "from"), qGet(q, "to"));

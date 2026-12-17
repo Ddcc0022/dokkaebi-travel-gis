@@ -631,6 +631,16 @@ async function refreshLookups(force = false) {
 }
 
 async function navigate(view, arg = null) {
+  const keepDraft =
+    (view === "itineraries" && arg === "RESTORE_DRAFT") ||
+    (view === "map" && (arg === "DRAFT_PREVIEW" || arg === "GPS_DRAFT"));
+  if (!keepDraft) {
+    state.draftItinerary = null;
+  }
+  try {
+    const mr = document.getElementById("modalRoot");
+    if (mr && mr.innerHTML) mr.innerHTML = "";
+  } catch {}
   if (state.currentMap) {
     try { state.currentMap.remove ? state.currentMap.remove() : state.currentMap.setTarget?.(null); } catch {}
     state.currentMap = null;
@@ -1009,11 +1019,32 @@ function renderLogin() {
     }
   };
   document.getElementById("btnOpenRegister").onclick = openRegisterModal;
-  document.getElementById("btnExitApp").onclick = () => api("POST", "/api/native/quit").catch(() => {});
+  document.getElementById("btnExitApp").onclick = () => {
+    state.draftItinerary = null;
+    api("POST", "/api/native/quit").catch(() => {});
+  };
   if (typeof window.syncMobileLogin === "function") {
     window.syncMobileLogin();
   }
 }
+
+window.deleteWithCascadePrompt = async function deleteWithCascadePrompt(endpoint, payload, firstConfirmMsg) {
+  if (firstConfirmMsg && !confirm(firstConfirmMsg)) return null;
+  try {
+    return await api("POST", endpoint, payload);
+  } catch (e) {
+    const msg = String(e?.message || "");
+    if (!msg.includes("FK_LINKED:")) throw e;
+    const cleanMsg = msg.replace(/^FK_LINKED:[A-Za-z0-9_]+:\s*/i, "");
+    if (!confirm(`${cleanMsg}\n\nNhấn OK để xác nhận xóa KÈM toàn bộ dữ liệu liên quan (không thể hoàn tác).`)) {
+      return null;
+    }
+    return await api("POST", endpoint, { ...(payload || {}), cascade: true });
+  }
+};
+
+window.addEventListener("pagehide", () => { state.draftItinerary = null; });
+window.addEventListener("beforeunload", () => { state.draftItinerary = null; });
 
 async function doLogout() {
   invalidateGisCache();

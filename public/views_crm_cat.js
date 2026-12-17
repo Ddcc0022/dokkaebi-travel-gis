@@ -275,9 +275,9 @@ registerView("destinations", async (openMa = null) => {
   };
   document.getElementById("ddXoa").onclick = async () => {
     if (!curMa || isNew) return;
-    if (!confirm("Xóa điểm đến [" + curMa + "]?")) return;
     try {
-      const res = await api("POST", "/api/destinations/delete", { maDDDV: curMa });
+      const res = await deleteWithCascadePrompt("/api/destinations/delete", { maDDDV: curMa }, "Xóa điểm đến [" + curMa + "]?");
+      if (!res) return;
       curMa = "";
       invalidateGisCache();
       showToast(res.message || "Đã xóa điểm đến.", "ok");
@@ -611,7 +611,7 @@ registerView("customers", async () => {
     document.getElementById("khDC").value = k.DiaChi || "";
 
     const detail = await api("GET", `/api/customers/${encodeURIComponent(curMa)}/detail`);
-    const trips = detail.trips || [];
+    const trips = detail.trips || detail.itineraries || detail.lichTrinhs || [];
     const totalKm = trips.reduce((s, t) => s + Number(t.QuangDuong || 0), 0);
     const totalTicketRev = trips.reduce((s, t) => s + Number(t.TongTienVe ?? t.tongTienVe ?? 0), 0);
     const totalDvRev = trips.reduce((s, t) => s + Number(t.TongTienDVDK ?? t.tongTienDVDK ?? 0), 0);
@@ -715,10 +715,11 @@ registerView("customers", async () => {
   const btnXoa = document.getElementById("khXoa");
   if (btnXoa) btnXoa.onclick = async () => {
     if (!curMa || isNew) return;
-    if (!confirm("Xóa khách hàng [" + curMa + "]?")) return;
     try {
-      const res = await api("POST", "/api/customers/delete", { maKH: curMa });
+      const res = await deleteWithCascadePrompt("/api/customers/delete", { maKH: curMa }, "Xóa khách hàng [" + curMa + "]?");
+      if (!res) return;
       curMa = "";
+      invalidateGisCache();
       showToast(res.message || "Đã xóa khách hàng.", "ok");
       await refreshLookups();
       await loadList();
@@ -1164,9 +1165,9 @@ registerView("catalog", async (table) => {
   };
   document.getElementById("catXoa").onclick = async () => {
     if (!curId || isNew) return;
-    if (!confirm(`Xóa [${curId}] khỏi ${table}?`)) return;
     try {
-      const res = await api("POST", `/api/catalog/${table}/delete`, { id: curId });
+      const res = await deleteWithCascadePrompt(`/api/catalog/${table}/delete`, { id: curId }, `Xóa [${curId}] khỏi ${table}?`);
+      if (!res) return;
       curId = "";
       invalidateGisCache();
       showToast(res.message || "Đã xóa bản ghi.", "ok");

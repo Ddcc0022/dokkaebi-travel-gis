@@ -74,7 +74,8 @@ registerView("itineraries", async (arg = null) => {
         <div class="action-row">
           <button class="btn btn-teal btn-sm" id="ltThem">${ico("plus", 14)} Thêm LT</button>
           <button class="btn btn-primary btn-sm" id="ltLuu">${ico("save", 14)} Lưu lịch trình</button>
-          ${(state.session.isAdmin || state.session.isNV) ? `<button class="btn btn-red btn-sm" id="ltXoa">${ico("trash", 14)} Xóa LT</button>` : ""}
+          <button class="btn btn-outline btn-sm" id="ltHuy" title="Hủy bỏ form chưa lưu">${ico("x", 14)} Hủy bỏ</button>
+          ${(!state.session.isGuest) ? `<button class="btn btn-red btn-sm" id="ltXoa">${ico("trash", 14)} Xóa LT</button>` : ""}
         </div>
       </div>
 
@@ -1104,6 +1105,16 @@ registerView("itineraries", async (arg = null) => {
     } catch (e) { showToast(e.message, "err"); }
   };
 
+  const btnHuy = document.getElementById("ltHuy");
+  if (btnHuy) btnHuy.onclick = async () => {
+    state.draftItinerary = null;
+    setDirty(false);
+    isNew = false;
+    await loadList();
+    if (window.setMobileDetailMode) window.setMobileDetailMode(false);
+    showToast("Đã hủy form lịch trình chưa lưu.", "info");
+  };
+
   const btnXoa = document.getElementById("ltXoa");
   if (btnXoa) btnXoa.onclick = async () => {
     if (!curMa || isNew) return;
@@ -1363,7 +1374,6 @@ registerView("itineraries", async (arg = null) => {
       showToast("Vui lòng chọn khách hàng trước!", "warn");
       return;
     }
-    saveDraftSnapshot();
     navigate("map", "KH:" + selKH);
   };
 

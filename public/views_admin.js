@@ -321,9 +321,9 @@ registerView("accounts", async () => {
   };
   document.getElementById("nvXoa").onclick = async () => {
     if (isNewNV || !selectedMaNV) return;
-    if (!confirm(`Xóa nhân viên [${selectedMaNV}] khỏi hệ thống?`)) return;
     try {
-      const res = await api("POST", "/api/catalog/NhanVien/delete", { id: selectedMaNV });
+      const res = await deleteWithCascadePrompt("/api/catalog/NhanVien/delete", { id: selectedMaNV }, `Xóa nhân viên [${selectedMaNV}] khỏi hệ thống?`);
+      if (!res) return;
       selectedMaNV = "";
       showToast(res.message || "Đã xóa nhân viên.", "ok");
       await refreshLookups();

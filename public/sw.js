@@ -1,22 +1,22 @@
 /* ============================================================================
    DOKKAEBI TRAVEL GIS — SERVICE WORKER (NETWORK-FIRST SHELL + CACHE-FIRST TILES)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v12-1";
+const CACHE_NAME = "dokkaebi-gis-v12-2";
 const CORE_ASSETS = [
   "/",
   "/index.html",
-  "/app.css?v=121",
-  "/mobile.css?v=121",
-  "/pdf_export.js?v=121",
-  "/smart_engine.js?v=121",
-  "/app.js?v=121",
-  "/mobile.js?v=121",
-  "/chatbot_ai.js?v=121",
-  "/views_admin.js?v=121",
-  "/views_crm_cat.js?v=121",
-  "/views_itin_map_stats.js?v=121",
-  "/gis_workbench.js?v=121",
-  "/manifest.webmanifest?v=121",
+  "/app.css?v=122",
+  "/mobile.css?v=122",
+  "/pdf_export.js?v=122",
+  "/smart_engine.js?v=122",
+  "/app.js?v=122",
+  "/mobile.js?v=122",
+  "/chatbot_ai.js?v=122",
+  "/views_admin.js?v=122",
+  "/views_crm_cat.js?v=122",
+  "/views_itin_map_stats.js?v=122",
+  "/gis_workbench.js?v=122",
+  "/manifest.webmanifest?v=120",
   "/assets/ol/ol.css",
   "/assets/ol/ol.js",
   "/assets/logo.png?v=120",

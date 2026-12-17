@@ -467,6 +467,11 @@ namespace DokkaebiApp
                 return _svc.GetUsers(q["role"] ?? q["maLoaiNV"]);
             if ((path == "/api/users" || path == "/api/users/save" || path == "/api/accounts/save") && method == "POST")
                 return _svc.SaveUser(body);
+            bool cascade = string.Equals(Str(body, "cascade"), "true", StringComparison.OrdinalIgnoreCase) ||
+                Str(body, "cascade") == "1" ||
+                string.Equals(q != null ? q["cascade"] : null, "1", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(q != null ? q["cascade"] : null, "true", StringComparison.OrdinalIgnoreCase);
+
             if (path == "/api/users/reset-password" && method == "POST")
                 return _svc.ResetUserPassword(
                     Str(body, "TenDangNhap") != "" ? Str(body, "TenDangNhap") : Str(body, "username"),
@@ -474,11 +479,11 @@ namespace DokkaebiApp
             if (path == "/api/users/toggle-status" && method == "POST")
                 return _svc.ToggleAccountStatus(Str(body, "TenDangNhap") != "" ? Str(body, "TenDangNhap") : Str(body, "username"));
             if (path == "/api/users/delete" && method == "POST")
-                return _svc.DeleteUser(Str(body, "MaNV") != "" ? Str(body, "MaNV") : Str(body, "id"));
+                return _svc.DeleteUser(Str(body, "MaNV") != "" ? Str(body, "MaNV") : Str(body, "id"), cascade);
             if (path.StartsWith("/api/users/") && method == "DELETE")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/users/".Length)).Trim();
-                return _svc.DeleteUser(id);
+                return _svc.DeleteUser(id, cascade);
             }
 
             // Backups
@@ -490,7 +495,7 @@ namespace DokkaebiApp
             if (path == "/api/destinations" && method == "GET") return _svc.GetDestinations(q);
             if ((path == "/api/destinations" || path == "/api/destinations/save") && method == "POST") return _svc.SaveDestination(body);
             if (path == "/api/destinations/delete" && method == "POST")
-                return _svc.DeleteDestination(Str(body, "MaDDDV") != "" ? Str(body, "MaDDDV") : Str(body, "id"));
+                return _svc.DeleteDestination(Str(body, "MaDDDV") != "" ? Str(body, "MaDDDV") : Str(body, "id"), cascade);
             if (path.StartsWith("/api/destinations/") && path.EndsWith("/history") && method == "GET")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/destinations/".Length, path.Length - "/api/destinations//history".Length));
@@ -499,36 +504,36 @@ namespace DokkaebiApp
             if (path.StartsWith("/api/destinations/") && method == "DELETE")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/destinations/".Length)).Trim();
-                return _svc.DeleteDestination(id);
+                return _svc.DeleteDestination(id, cascade);
             }
 
             // Partners (DVDiKem)
             if (path == "/api/partners" && method == "GET") return _svc.GetPartners(q);
             if ((path == "/api/partners" || path == "/api/partners/save") && method == "POST") return _svc.SavePartner(body);
             if (path == "/api/partners/delete" && method == "POST")
-                return _svc.DeletePartner(Str(body, "MaDVDK") != "" ? Str(body, "MaDVDK") : Str(body, "id"));
+                return _svc.DeletePartner(Str(body, "MaDVDK") != "" ? Str(body, "MaDVDK") : Str(body, "id"), cascade);
             if (path.StartsWith("/api/partners/") && method == "DELETE")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/partners/".Length)).Trim();
-                return _svc.DeletePartner(id);
+                return _svc.DeletePartner(id, cascade);
             }
 
             // Wards (XaPhuong)
             if (path == "/api/wards" && method == "GET") return _svc.GetWards();
             if ((path == "/api/wards" || path == "/api/wards/save") && method == "POST") return _svc.SaveWard(body);
             if (path == "/api/wards/delete" && method == "POST")
-                return _svc.DeleteCatalog("XaPhuong", Str(body, "MaXP") != "" ? Str(body, "MaXP") : Str(body, "id"));
+                return _svc.DeleteCatalog("XaPhuong", Str(body, "MaXP") != "" ? Str(body, "MaXP") : Str(body, "id"), cascade);
             if (path.StartsWith("/api/wards/") && method == "DELETE")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/wards/".Length)).Trim();
-                return _svc.DeleteCatalog("XaPhuong", id);
+                return _svc.DeleteCatalog("XaPhuong", id, cascade);
             }
 
             // Customers (KhachHang)
             if (path == "/api/customers" && method == "GET") return _svc.GetCustomers(q);
             if ((path == "/api/customers" || path == "/api/customers/save") && method == "POST") return _svc.SaveCustomer(body);
             if (path == "/api/customers/delete" && method == "POST")
-                return _svc.DeleteCustomer(Str(body, "MaKH") != "" ? Str(body, "MaKH") : Str(body, "id"));
+                return _svc.DeleteCustomer(Str(body, "MaKH") != "" ? Str(body, "MaKH") : Str(body, "id"), cascade);
             if ((path == "/api/customers/extend" || path == "/api/customers/extend-membership") && method == "POST")
                 return _svc.ExtendMembership(body);
             if (path.StartsWith("/api/customers/") && path.EndsWith("/detail") && method == "GET")
@@ -544,7 +549,7 @@ namespace DokkaebiApp
             if (path.StartsWith("/api/customers/") && method == "DELETE")
             {
                 string id = Uri.UnescapeDataString(path.Substring("/api/customers/".Length)).Trim();
-                return _svc.DeleteCustomer(id);
+                return _svc.DeleteCustomer(id, cascade);
             }
 
             // Catalogs (7 tables) & Lookups
@@ -557,7 +562,7 @@ namespace DokkaebiApp
             if (path.StartsWith("/api/catalog/") && path.EndsWith("/delete") && method == "POST")
             {
                 string tbl = path.Substring("/api/catalog/".Length, path.Length - "/api/catalog//delete".Length);
-                return _svc.DeleteCatalog(tbl, Str(body, "id"));
+                return _svc.DeleteCatalog(tbl, Str(body, "id"), cascade);
             }
             if (path.StartsWith("/api/catalog/") && method == "POST")
             {
@@ -572,7 +577,7 @@ namespace DokkaebiApp
                 {
                     string tbl = rest.Substring(0, slash);
                     string id = Uri.UnescapeDataString(rest.Substring(slash + 1));
-                    return _svc.DeleteCatalog(tbl, id);
+                    return _svc.DeleteCatalog(tbl, id, cascade);
                 }
             }
             if (path.StartsWith("/api/catalog/") && method == "GET")
