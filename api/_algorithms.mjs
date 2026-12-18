@@ -385,6 +385,9 @@ function getEffectiveSpeed(baseSpeed, dd) {
 }
 
 function simulateDay(orderedStops, destById, startLat, startLng, startClock = 480, opts = {}) {
+  if (!orderedStops.length) {
+    return { totalKm: 0, violations: 0, overshootMin: 0, mealPenalty: 0, objective: 0, schedule: [] };
+  }
   const speed = getEffectiveSpeed(TRANSPORT_SPEEDS[opts.transportMode] || opts.speedKmh || 28);
   const bufferMin = toNum(PACING_BUFFERS[opts.pacing] ?? opts.bufferMin, 10);
   const preferMeals = opts.preferMealsInWindow !== false;
@@ -483,8 +486,19 @@ function evalSolution(dayBuckets, destById, startLat, startLng, header, opts) {
     }
   }
   if (counts.length > 1) {
-    const avg = counts.reduce((a, b) => a + b, 0) / counts.length;
-    for (const c of counts) balancePenalty += Math.abs(c - avg) * 1.8;
+    const totalStops = counts.reduce((a, b) => a + b, 0);
+    const avg = totalStops / counts.length;
+    const minPerDay = Math.floor(totalStops / counts.length);
+    const maxPerDay = Math.ceil(totalStops / counts.length);
+    const targetActiveDays = Math.min(counts.length, totalStops);
+    const nonEmptyDays = counts.filter((c) => c > 0).length;
+    if (nonEmptyDays < targetActiveDays) {
+      balancePenalty += (targetActiveDays - nonEmptyDays) * 200;
+    }
+    for (const c of counts) {
+      const weight = (c < minPerDay || c > maxPerDay) ? 40 : 4;
+      balancePenalty += Math.abs(c - avg) * weight;
+    }
   }
   const obj = roundN(
     totalKm + violations * 500 + overshootMin * 8 + mealPenalty * 1.5 + weatherPenalty + balancePenalty,
@@ -854,8 +868,14 @@ export function optimizeDraftItinerary(header, rawStops, destById, partnerById, 
 
 export function autoPickSmartStops(header, rawStops, destById, partnerById, destinations, opts = {}) {
   const nDays = diffDaysInclusive(header.NgayBD, header.NgayKT);
-  const soDiemNgay = Math.max(1, Math.min(6, parseInt(opts.soDiemNgay ?? 3, 10) || 3));
-  const desired = Math.min(destinations.length, Math.max(2, soDiemNgay * nDays));
+  const rawTotal = opts.tongSoDiem !== undefined && opts.tongSoDiem !== null ? parseInt(opts.tongSoDiem, 10) : 0;
+  let desired;
+  if (Number.isFinite(rawTotal) && rawTotal > 0) {
+    desired = Math.min(destinations.length, Math.max(1, rawTotal));
+  } else {
+    const soDiemNgay = Math.max(1, Math.min(6, parseInt(opts.soDiemNgay ?? 3, 10) || 3));
+    desired = Math.min(destinations.length, Math.max(2, soDiemNgay * nDays));
+  }
   const tickets = Math.max(1, parseInt(opts.soLuongVe ?? 1, 10) || 1);
   const minBudget = toNum(opts.minBudget, 0);
   const maxBudget = toNum(opts.maxBudget, 0);
@@ -1036,6 +1056,11 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
 
   const res = optimizeDraftItinerary(header, combined, destById, partnerById, opts);
   res.added = extra.length;
+  if (extra.length > 0) {
+    res.message = `Đã gợi ý thêm ${extra.length} điểm đến (tổng ${combined.length} điểm, phân bổ cho ${nDays} ngày). ${res.message}`;
+  } else if (combined.length > 0) {
+    res.message = `Lịch trình đã có đủ ${combined.length} điểm đến và đã phân bổ đều cho ${nDays} ngày.`;
+  }
   return res;
 }
 

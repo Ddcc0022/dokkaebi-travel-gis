@@ -192,6 +192,10 @@ class FormBuilder:
             tot = sum(widths_cm)
             if tot > cb_w:
                 c.ListWidth = tw(tot + 0.4)
+            else:
+                c.ListWidth = 0
+        else:
+            c.ListWidth = 0
         if default != "":
             c.DefaultValue = default
         if col_width is not None:

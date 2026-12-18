@@ -83,7 +83,6 @@ TABLES = [
         NgayThamQuan DATETIME,
         GioDen DATETIME,
         SoLuongVeDDDV INTEGER,
-        SoLuongDVDK INTEGER,
         CONSTRAINT PK_ChiTietLichTrinh PRIMARY KEY (MaDDDV, MaLT))"""),
 ]
 
@@ -103,11 +102,11 @@ CAPTIONS = {
     "LichTrinh": dict(MaLT="Mã lịch trình", MaNV="Nhân viên phụ trách", MaKH="Khách hàng", NgayBD="Ngày bắt đầu",
                       NgayKT="Ngày kết thúc", QuangDuong="Quãng đường (km)", ShapeLT="Hình học (LineString WKT)"),
     "ChiTietLichTrinh": dict(MaDDDV="Điểm đến", MaLT="Mã lịch trình", ThuTu="Thứ tự", NgayThamQuan="Ngày tham quan",
-                             GioDen="Giờ đến", SoLuongVeDDDV="Số lượng vé", SoLuongDVDK="SL dịch vụ đi kèm"),
+                             GioDen="Giờ đến", SoLuongVeDDDV="Số lượng vé"),
 }
 
 # ==============================================================================
-# 15 RANG BUOC TOAN VEN PHI KHOA (R1 - R15)
+# 14 RANG BUOC TOAN VEN PHI KHOA (R1 - R14)
 # ==============================================================================
 FIELD_RULES = {
     ("LichTrinh", "QuangDuong"): (">=0 Or Is Null", "R2: Quãng đường của lịch trình phải lớn hơn hoặc bằng 0."),
@@ -123,8 +122,7 @@ FIELD_RULES = {
                                "R9: ShapeDVDK phải đúng dạng POINT(KinhDo ViDo) thuộc TP. Nha Trang [108.8..109.6 ; 11.5..12.6]."),
     ("XaPhuong", "ShapeXP"): ('Like "POLYGON((*,*,*,*))" Or Is Null', "R10: ShapeXP phải đúng định dạng WKT POLYGON có ít nhất 4 đỉnh."),
     ("ChiTietLichTrinh", "ThuTu"): (">0 Or Is Null", "R11: Thứ tự ghé thăm chặng phải lớn hơn 0."),
-    ("ChiTietLichTrinh", "SoLuongVeDDDV"): (">0 Or Is Null", "R12: Số lượng vé tham quan điểm đến phải lớn hơn 0."),
-    ("ChiTietLichTrinh", "SoLuongDVDK"): (">0 Or Is Null", "R15: Số lượng dịch vụ đi kèm phải lớn hơn 0."),
+    ("ChiTietLichTrinh", "SoLuongVeDDDV"): (">0 Or Is Null", "R12: Số lượng vé điểm đến phải lớn hơn 0."),
 }
 
 TABLE_RULES = {
@@ -368,7 +366,7 @@ def set_lookup_combo(fld, row_source):
         ("ColumnCount", dbInteger, 2),
         ("ColumnWidths", dbText, "1100;3600"),
         ("ListRows", dbInteger, 16),
-        ("ListWidth", dbText, "4700"),
+        ("ListWidth", dbText, "Auto"),
         ("LimitToList", dbBoolean, True),
         ("AllowValueListEdits", dbBoolean, False),
     ]
@@ -495,12 +493,11 @@ QUERIES = [
         Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) AS SoLuongVeDDDV,
         Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0) AS ThanhTienVe,
         GiaDVDKTheoXP(DiemDenDichVu.MaXP) AS DonGiaDVDK,
-        ChiTietLichTrinh.SoLuongDVDK,
-        IIf(IsNull(ChiTietLichTrinh.SoLuongDVDK), 0, Nz(ChiTietLichTrinh.SoLuongDVDK, 0) * GiaDVDKTheoXP(DiemDenDichVu.MaXP)) AS ThanhTienDVDK,
-        Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0) + IIf(IsNull(ChiTietLichTrinh.SoLuongDVDK), 0, Nz(ChiTietLichTrinh.SoLuongDVDK, 0) * GiaDVDKTheoXP(DiemDenDichVu.MaXP)) AS TongThanhTien,
+        CCur(0) AS ThanhTienDVDK,
+        Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0) AS TongThanhTien,
         GetPointLat(DiemDenDichVu.ShapeDDDV) AS ViDo, GetPointLon(DiemDenDichVu.ShapeDDDV) AS KinhDo,
         IIf(ChiTietLichTrinh.GioDen Is Null, 'Chờ tối ưu', IIf(ChiTietLichTrinh.NgayThamQuan < Date(), 'Đã tham quan', 'Chưa đi')) AS TrangThai,
-        'Vé: ' & Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) & ' (' & Format(Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0), '#,##0') & 'đ)' & IIf(IsNull(ChiTietLichTrinh.SoLuongDVDK), '', ' | DVĐK: x' & Nz(ChiTietLichTrinh.SoLuongDVDK, 0)) AS GhiChu
+        'Vé: ' & Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) & ' (' & Format(Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0), '#,##0') & 'đ)' AS GhiChu
         FROM ((ChiTietLichTrinh INNER JOIN DiemDenDichVu ON ChiTietLichTrinh.MaDDDV = DiemDenDichVu.MaDDDV)
         INNER JOIN LoaiDDDV ON DiemDenDichVu.MaLoaiDDDV = LoaiDDDV.MaLoaiDDDV)
         INNER JOIN XaPhuong ON DiemDenDichVu.MaXP = XaPhuong.MaXP
@@ -510,8 +507,8 @@ QUERIES = [
         lt.NgayBD, lt.NgayKT, DateDiff('d', lt.NgayBD, lt.NgayKT) + 1 AS SoNgay,
         Count(ChiTietLichTrinh.MaDDDV) AS SoDiemDen,
         Sum(IIf(ChiTietLichTrinh.MaDDDV Is Null, 0, Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0))) AS TongTienVe,
-        Sum(IIf(IsNull(ChiTietLichTrinh.SoLuongDVDK), 0, Nz(ChiTietLichTrinh.SoLuongDVDK, 0) * GiaDVDKTheoXP(DiemDenDichVu.MaXP))) AS TongTienDVDK,
-        Sum(IIf(ChiTietLichTrinh.MaDDDV Is Null, 0, Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0)) + IIf(IsNull(ChiTietLichTrinh.SoLuongDVDK), 0, Nz(ChiTietLichTrinh.SoLuongDVDK, 0) * GiaDVDKTheoXP(DiemDenDichVu.MaXP))) AS TongChiPhi,
+        CCur(0) AS TongTienDVDK,
+        Sum(IIf(ChiTietLichTrinh.MaDDDV Is Null, 0, Nz(ChiTietLichTrinh.SoLuongVeDDDV, 1) * Nz(DiemDenDichVu.GiaVe, 0))) AS TongChiPhi,
         Sum(Nz(LoaiDDDV.ThoiLuongThamQuan, 0)) AS TongThoiGianThamQuan,
         Nz(lt.QuangDuong, 0) AS QuangDuong
         FROM (((((LichTrinh AS lt INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)
@@ -569,8 +566,8 @@ QUERIES = [
         Count(c.MaLT) AS SoLuotThamQuan,
         Sum(Nz(c.SoLuongVeDDDV, 1)) AS TongVe,
         Sum(Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0)) AS DoanhThuVe,
-        Sum(IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP))) AS DoanhThuDVDK,
-        Sum(Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) + IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP))) AS TongDoanhThu
+        CCur(0) AS DoanhThuDVDK,
+        Sum(Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0)) AS TongDoanhThu
         FROM (ChiTietLichTrinh AS c INNER JOIN DiemDenDichVu AS d ON c.MaDDDV = d.MaDDDV)
         INNER JOIN LoaiDDDV AS l ON d.MaLoaiDDDV = l.MaLoaiDDDV
         GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV"""),
@@ -604,33 +601,15 @@ def load_data(a):
     ins(db, "KhachHang", ["MaKH", "MaLoaiKH", "HoKH", "TenKH", "NgaySinh", "DiaChi", "SDT", "GioiTinh", "Gmail"],
         [(r[0], r[1], r[2], r[3], d(r[4]), r[5], r[6], r[7], r[8]) for r in KHACHHANG])
 
-    # So luong ve theo lich trinh & dich vu di kem mau cho ~11 chang tren LT001..LT007
+    # So luong ve theo lich trinh cho LT001..LT007
     ticket_qty = {"LT001": 2, "LT002": 4, "LT003": 2, "LT004": 3, "LT005": 2, "LT006": 1, "LT007": 2}
-    dvdk_seed = {
-        ("LT001", "DD01"): ("DV09", 1),
-        ("LT001", "DD07"): ("DV04", 1),
-        ("LT001", "DD12"): ("DV13", 1),
-        ("LT001", "DD18"): ("DV15", 1),
-        ("LT001", "DD13"): ("DV02", 2),
-        ("LT002", "DD12"): ("DV05", 4),
-        ("LT002", "DD19"): ("DV14", 2),
-        ("LT002", "DD25"): ("DV11", 2),
-        ("LT003", "DD02"): ("DV17", 2),
-        ("LT004", "DD13"): ("DV01", 1),
-        ("LT005", "DD07"): ("DV04", 1),
-        ("LT006", "DD21"): ("DV06", 1),
-        ("LT007", "DD13"): ("DV03", 1),
-    }
 
     for ma_lt, ma_nv, ma_kh, ngay_bd, ngay_kt, stops in LICHTRINH:
         ins(db, "LichTrinh", ["MaLT", "MaNV", "MaKH", "NgayBD", "NgayKT", "QuangDuong"],
             [(ma_lt, ma_nv, ma_kh, d(ngay_bd), d(ngay_kt), 0)])
         ve = ticket_qty.get(ma_lt, 1)
-        ct_rows = []
-        for m in stops:
-            dv_ma, dv_sl = dvdk_seed.get((ma_lt, m), (None, None))
-            ct_rows.append((m, ma_lt, ve, dv_sl))
-        ins(db, "ChiTietLichTrinh", ["MaDDDV", "MaLT", "SoLuongVeDDDV", "SoLuongDVDK"], ct_rows)
+        ct_rows = [(m, ma_lt, ve) for m in stops]
+        ins(db, "ChiTietLichTrinh", ["MaDDDV", "MaLT", "SoLuongVeDDDV"], ct_rows)
 
 
 def post_data(a):

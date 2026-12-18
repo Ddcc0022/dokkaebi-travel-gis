@@ -387,6 +387,8 @@ namespace DokkaebiApp
             StringBuilder canhBao = new StringBuilder();
             int conLai = p.Count;
             bool ngayMoi = (t == gioBD && Math.Abs(curLat - hLat) < 1e-9 && Math.Abs(curLng - hLng) < 1e-9);
+            int placedOnDay = 0;
+            int dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
 
             while (conLai > 0)
             {
@@ -439,7 +441,18 @@ namespace DokkaebiApp
                     curLat = p[best].Lat;
                     curLng = p[best].Lng;
                     conLai--;
+                    placedOnDay++;
                     ngayMoi = false;
+                    if (conLai > 0 && ngay < ngayKT && placedOnDay >= dayCap)
+                    {
+                        ngay = ngay.AddDays(1);
+                        t = gioBD;
+                        curLat = hLat;
+                        curLng = hLng;
+                        ngayMoi = true;
+                        placedOnDay = 0;
+                        dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
+                    }
                 }
                 else if (ngay < ngayKT)
                 {
@@ -448,6 +461,8 @@ namespace DokkaebiApp
                     curLat = hLat;
                     curLng = hLng;
                     ngayMoi = true;
+                    placedOnDay = 0;
+                    dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
                 }
                 else
                 {
@@ -727,7 +742,7 @@ namespace DokkaebiApp
             return warns;
         }
 
-        public static int TuDongChonDiemDen(SqliteDb db, string maLT, int soDiemNgay, string maLoaiUuTien = "")
+        public static int TuDongChonDiemDen(SqliteDb db, string maLT, int soDiemNgay, string maLoaiUuTien = "", int tongSoDiem = 0)
         {
             var lt = db.QueryOne("SELECT NgayBD, NgayKT FROM LichTrinh WHERE MaLT=?", maLT);
             if (lt == null) return 0;
@@ -738,7 +753,8 @@ namespace DokkaebiApp
             double hLng = StartLng;
 
             int dangCo = IntVal(db.Scalar("SELECT COUNT(*) FROM ChiTietLichTrinh WHERE MaLT=?", maLT), 0);
-            int can = soNgay * Math.Max(1, soDiemNgay) - dangCo;
+            int targetTotal = tongSoDiem > 0 ? Math.Max(1, tongSoDiem) : soNgay * Math.Max(1, soDiemNgay);
+            int can = targetTotal - dangCo;
             if (can <= 0) return 0;
 
             var cands = db.Query(
@@ -1152,7 +1168,7 @@ namespace DokkaebiApp
         }
 
         public static int PreviewAutoPick(SqliteDb db, Dictionary<string, object> draft,
-                                          List<Dictionary<string, object>> stops, int soDiemNgay)
+                                          List<Dictionary<string, object>> stops, int soDiemNgay, int tongSoDiem = 0)
         {
             DateTime bd = ParseDate(draft != null && draft.ContainsKey("NgayBD") ? draft["NgayBD"] : null, DateTime.Today);
             DateTime kt = ParseDate(draft != null && draft.ContainsKey("NgayKT") ? draft["NgayKT"] : null, bd);
@@ -1163,7 +1179,8 @@ namespace DokkaebiApp
 
             var existingIds = new HashSet<string>(stops.Select(s => DictStr(s, "MaDDDV")), StringComparer.OrdinalIgnoreCase);
             int dangCo = stops.Count;
-            int can = soNgay * Math.Max(1, soDiemNgay) - dangCo;
+            int targetTotal = tongSoDiem > 0 ? Math.Max(1, tongSoDiem) : soNgay * Math.Max(1, soDiemNgay);
+            int can = targetTotal - dangCo;
             if (can <= 0) return 0;
 
             var cands = db.Query("SELECT MaDDDV, MaLoaiDDDV, ShapeDDDV FROM DiemDenDichVu")
@@ -1332,6 +1349,8 @@ namespace DokkaebiApp
             StringBuilder canhBao = new StringBuilder();
             int conLai = p.Count;
             bool ngayMoi = (t == gioBD && Math.Abs(curLat - hLat) < 1e-9 && Math.Abs(curLng - hLng) < 1e-9);
+            int placedOnDay = 0;
+            int dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
 
             while (conLai > 0)
             {
@@ -1376,7 +1395,18 @@ namespace DokkaebiApp
                     curLat = p[best].Lat;
                     curLng = p[best].Lng;
                     conLai--;
+                    placedOnDay++;
                     ngayMoi = false;
+                    if (conLai > 0 && ngay < ngayKT && placedOnDay >= dayCap)
+                    {
+                        ngay = ngay.AddDays(1);
+                        t = gioBD;
+                        curLat = hLat;
+                        curLng = hLng;
+                        ngayMoi = true;
+                        placedOnDay = 0;
+                        dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
+                    }
                 }
                 else if (ngay < ngayKT)
                 {
@@ -1385,6 +1415,8 @@ namespace DokkaebiApp
                     curLat = hLat;
                     curLng = hLng;
                     ngayMoi = true;
+                    placedOnDay = 0;
+                    dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
                 }
                 else
                 {

@@ -23,3 +23,6 @@ node_modules/
 _*.png
 _*.pdf
 Backup/DokkaebiBackup_2*.accdb
+
+.vercel
+.env*

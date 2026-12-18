@@ -368,7 +368,14 @@ namespace DokkaebiApp
                 }
                 List<Dictionary<string, object>> tbls = testDb.Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
                 HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var r in tbls) set.Add(Convert.ToString(r["name"]));
+                HashSet<string> erdSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var r in tbls)
+                {
+                    string tname = Convert.ToString(r["name"]);
+                    set.Add(tname);
+                    if (!tname.StartsWith("sys_", StringComparison.OrdinalIgnoreCase))
+                        erdSet.Add(tname);
+                }
                 foreach (string req in reqTables)
                 {
                     if (!set.Contains(req))
@@ -377,9 +384,9 @@ namespace DokkaebiApp
                         return false;
                     }
                 }
-                if (set.Count != 11)
+                if (erdSet.Count != 11)
                 {
-                    error = "Tệp sao lưu không đúng chuẩn 11 bảng ERD (tìm thấy " + set.Count + " bảng).";
+                    error = "Tệp sao lưu không đúng chuẩn 11 bảng ERD (tìm thấy " + erdSet.Count + " bảng nghiệp vụ).";
                     return false;
                 }
                 int totalCols = 0;
@@ -389,9 +396,9 @@ namespace DokkaebiApp
                     totalCols += testDb.Query("PRAGMA table_info(" + req + ");").Count;
                     totalFks += testDb.Query("PRAGMA foreign_key_list(" + req + ");").Count;
                 }
-                if (totalCols != 53 || totalFks != 10)
+                if ((totalCols != 52 && totalCols != 53) || totalFks != 10)
                 {
-                    error = "Tệp sao lưu chưa đúng lược đồ ERD 11 bảng (yêu cầu 53 cột, 10 khóa ngoại; hiện có " + totalCols + " cột, " + totalFks + " FK).";
+                    error = "Tệp sao lưu chưa đúng lược đồ ERD 11 bảng (yêu cầu 52–53 cột, 10 khóa ngoại; hiện có " + totalCols + " cột, " + totalFks + " FK).";
                     return false;
                 }
                 return true;

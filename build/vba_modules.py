@@ -411,7 +411,7 @@ Public Function LayNoiDungTroGiup(ByVal ma As Long) As String
         Case 1
             LayNoiDungTroGiup = "HỆ THỐNG TỐI ƯU HÓA LỊCH TRÌNH CÁ NHÂN – DOKKAEBI TRAVEL" & vbCrLf & _
                 "Địa chỉ: 37 Tô Hiến Thành, P. Tân Lập, TP. Nha Trang | MST: 0108646416" & vbCrLf & vbCrLf & _
-                "Hệ thống được chuẩn hóa theo đúng 11 bảng ERD (53 cột), 10 quan hệ khóa ngoại (có Lookup ComboBox) và 15 ràng buộc toàn vẹn phi khóa R1–R15. Tọa độ không gian lưu trực tiếp bằng chuẩn WKT (POLYGON, POINT, LINESTRING). Các cột suy diễn (TrangThai, GhiChu, GioDi, ThanhTienVe, ThanhTienDVDK, TongThanhTien) được tính động hoàn toàn trong QueryDefs." & vbCrLf & vbCrLf & _
+                "Hệ thống được chuẩn hóa theo đúng 11 bảng ERD (52 cột), 10 quan hệ khóa ngoại (có Lookup ComboBox) và 14 ràng buộc toàn vẹn phi khóa R1–R14 trên Access (cùng R15 cho bảng sys_ChiTietDVDK ở tầng phần mềm). Tọa độ không gian lưu trực tiếp bằng chuẩn WKT (POLYGON, POINT, LINESTRING). Các cột suy diễn (TrangThai, GhiChu, GioDi, ThanhTienVe, TongThanhTien) được tính động hoàn toàn trong QueryDefs." & vbCrLf & vbCrLf & _
                 "Đăng nhập nhanh (không cần mật khẩu): NV01 (Quản trị viên) • NV02 / NV03 (Nhân viên) • KH001 / 01012345001 / jihoon.park@gmail.com (Khách hàng)."
         Case 2
             LayNoiDungTroGiup = "ĐĂNG NHẬP & PHÂN QUYỀN 4 NHÓM TÁC NHÂN:" & vbCrLf & vbCrLf & _
@@ -424,16 +424,16 @@ Public Function LayNoiDungTroGiup(ByVal ma As Long) As String
                 "1. Mở 'Lập & Tối ưu hóa lịch trình', bấm '+ Thêm LT' để mở biểu mẫu trống (với Khách hàng, ô Mã LT ẩn hoàn toàn cho đến khi bấm Lưu), nhập Ngày bắt đầu & Ngày kết thúc (R1), bấm '✓ Lưu' để hệ thống tự cấp mã LTxxx." & vbCrLf & _
                 "2. Bấm '1. Tự chọn điểm' (hoặc thêm thủ công tại bảng Chi tiết lộ trình, nhập SoLuongVeDDDV > 0 theo R12)." & vbCrLf & _
                 "3. Bấm '2. TỐI ƯU LỘ TRÌNH': Thuật toán Nearest-Neighbor có khung giờ mở/đóng cửa + cải thiện 2-opt trên mạng lưới đường bộ/đường thủy thực tế Nha Trang sẽ xếp Thứ tự (R11, R13), Ngày tham quan & Giờ đến (R12), cập nhật QuangDuong & ShapeLT (R2)." & vbCrLf & _
-                "4. Bấm '3. Đề xuất DV đi kèm' để chọn đối tác DVDiKem cùng Xã/Phường từ qryGoiYDVDK, nhập số lượng và lưu SoLuongDVDK vào ChiTietLichTrinh (R15)." & vbCrLf & _
+                "4. Bấm '3. Đề xuất DV đi kèm' để tra cứu đối tác DVDiKem cùng Xã/Phường từ qryGoiYDVDK và ước tính chi phí tham khảo." & vbCrLf & _
                 "5. Bấm '4. Kiểm tra XĐ' để kiểm tra xung đột giờ và in phiếu lịch trình / Phiếu dự toán chi phí vé & DV đi kèm."
         Case 4
             LayNoiDungTroGiup = "XỬ LÝ SỰ CỐ & TÁI TỐI ƯU THỜI GIAN THỰC:" & vbCrLf & vbCrLf & _
                 "Khi xảy ra thời tiết xấu, ùn tắc, điểm đến đóng cửa, trễ giờ hoặc khách đổi ý:" & vbCrLf & _
                 "• Bấm '5. Báo sự cố', chọn chặng bị ảnh hưởng (MaDDDV) và phương án xử lý." & vbCrLf & _
                 "• Nếu chọn điểm thay thế (cùng loại/Xã-Phường, khác điểm cũ, chưa có trong lịch trình): hệ thống thay thế điểm bị sự cố bằng điểm mới trong ChiTietLichTrinh (hoặc xóa bỏ chặng bị sự cố) rồi tùy chọn tái tối ưu lộ trình." & vbCrLf & _
-                "• Toàn bộ thao tác tuân thủ R12 (ngày trong kỳ, giờ mở cửa, số vé > 0), R13 (không trùng ThuTu) và R15 (số lượng DV đi kèm > 0)."
+                "• Toàn bộ thao tác tuân thủ R12 (ngày trong kỳ, giờ mở cửa, số vé > 0) và R13 (không trùng ThuTu)."
         Case 5
-            LayNoiDungTroGiup = "15 RÀNG BUỘC TOÀN VẸN PHI KHÓA (R1 – R15):" & vbCrLf & vbCrLf & _
+            LayNoiDungTroGiup = "14 RÀNG BUỘC TOÀN VẸN PHI KHÓA TRÊN ACCESS (R1 – R14):" & vbCrLf & vbCrLf & _
                 "• R1 (LichTrinh): NgayKT >= NgayBD." & vbCrLf & _
                 "• R2 (LichTrinh): QuangDuong >= 0; khi có ShapeLT (LINESTRING) thì QuangDuong > 0." & vbCrLf & _
                 "• R3 (DiemDenDichVu): GioDong > GioMo." & vbCrLf & _
@@ -447,8 +447,7 @@ Public Function LayNoiDungTroGiup(ByVal ma As Long) As String
                 "• R11 (ChiTietLichTrinh): ThuTu > 0 (hoặc Null)." & vbCrLf & _
                 "• R12 (ChiTietLichTrinh): NgayThamQuan trong [NgayBD, NgayKT]; GioDen trong [GioMo, GioDong]; SoLuongVeDDDV > 0 (hoặc Null)." & vbCrLf & _
                 "• R13 (ChiTietLichTrinh): Cặp (MaLT, ThuTu) duy nhất (khi ThuTu khác rỗng)." & vbCrLf & _
-                "• R14 (DiemDenDichVu): GiaVe >= 0 (kiểu CURRENCY)." & vbCrLf & _
-                "• R15 (ChiTietLichTrinh): SoLuongDVDK > 0 (hoặc Null)."
+                "• R14 (DiemDenDichVu): GiaVe >= 0 (kiểu CURRENCY)."
         Case 6
             LayNoiDungTroGiup = "SAO LƯU & KHÔI PHỤC DỮ LIỆU:" & vbCrLf & vbCrLf & _
                 "Quản trị viên mở 'Sao lưu & Khôi phục dữ liệu'. Bấm 'Sao lưu ngay' để xuất toàn bộ 11 bảng ERD ra tệp .accdb độc lập trong thư mục Backup. Khi phục hồi, hệ thống dùng Transaction tự động Rollback nếu có lỗi."
@@ -702,9 +701,19 @@ Public Function ToiUuLichTrinh(ByVal maLT As String, Optional ByVal tuThoiDiem A
         Exit Function
     End If
 
-    ' ---- Buoc 1: lang gieng gan nhat co khung gio ----
+    ' ---- Buoc 1: lang gieng gan nhat co khung gio (phan bo deu theo so ngay chon) ----
+    Dim placedOnDay As Long, dayCap As Long, remDays As Long
     conLai = n
     ngayMoi = (t = gioBD And curLat = hLat And curLng = hLng)
+    placedOnDay = 0
+    If ngay < ngayKT Then
+        remDays = ngayKT - ngay + 1
+        If remDays < 1 Then remDays = 1
+        dayCap = (conLai + remDays - 1) \ remDays
+        If dayCap < 1 Then dayCap = 1
+    Else
+        dayCap = conLai
+    End If
     Do While conLai > 0
         best = -1: bestCost = 1E+30
         For i = 0 To n - 1
@@ -747,10 +756,33 @@ Public Function ToiUuLichTrinh(ByVal maLT As String, Optional ByVal tuThoiDiem A
             p(best).ThuTu = thuTu
             t = p(best).Di: curLat = p(best).Lat: curLng = p(best).Lng
             conLai = conLai - 1
+            placedOnDay = placedOnDay + 1
             ngayMoi = False
+            If conLai > 0 And ngay < ngayKT And placedOnDay >= dayCap Then
+                ngay = ngay + 1: t = gioBD: curLat = hLat: curLng = hLng
+                ngayMoi = True
+                placedOnDay = 0
+                If ngay < ngayKT Then
+                    remDays = ngayKT - ngay + 1
+                    If remDays < 1 Then remDays = 1
+                    dayCap = (conLai + remDays - 1) \ remDays
+                    If dayCap < 1 Then dayCap = 1
+                Else
+                    dayCap = conLai
+                End If
+            End If
         Else
             ngay = ngay + 1: t = gioBD: curLat = hLat: curLng = hLng
             ngayMoi = True
+            placedOnDay = 0
+            If ngay < ngayKT Then
+                remDays = ngayKT - ngay + 1
+                If remDays < 1 Then remDays = 1
+                dayCap = (conLai + remDays - 1) \ remDays
+                If dayCap < 1 Then dayCap = 1
+            Else
+                dayCap = conLai
+            End If
         End If
     Loop
 
@@ -890,14 +922,7 @@ Public Function TongTienVe(ByVal maLT As Variant) As Currency
 End Function
 
 Public Function TongTienDVDK(ByVal maLT As Variant) As Currency
-    Dim rs As DAO.Recordset
-    If IsNull(maLT) Or Trim$(Nz(maLT, "")) = "" Then Exit Function
-    Set rs = CurrentDb.OpenRecordset( _
-        "SELECT Sum(IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP))) AS T " & _
-        "FROM ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV " & _
-        "WHERE c.MaLT=" & SQ(maLT), dbOpenSnapshot)
-    If Not rs.EOF Then TongTienDVDK = Nz(rs!T, 0)
-    rs.Close
+    TongTienDVDK = 0
 End Function
 
 Public Function TongChiPhi(ByVal maLT As Variant) As Currency
@@ -1013,9 +1038,6 @@ Public Function KiemTraXungDot(ByVal maLT As String) As String
         If Not IsNull(rs!SoLuongVeDDDV) And Nz(rs!SoLuongVeDDDV, 0) <= 0 Then
             kq = kq & "  - R12 (" & ten & "): số lượng vé điểm đến phải > 0." & vbCrLf
         End If
-        If Not IsNull(rs!SoLuongDVDK) And Nz(rs!SoLuongDVDK, 0) <= 0 Then
-            kq = kq & "  - R15 (" & ten & "): số lượng DV đi kèm phải > 0." & vbCrLf
-        End If
         If IsNull(rs!NgayThamQuan) Or IsNull(rs!GioDen) Then
             kq = kq & "  - " & ten & ": chưa được xếp lịch (hãy bấm Tối ưu hóa lộ trình)." & vbCrLf
         Else
@@ -1047,17 +1069,17 @@ End Function
 ' ===================================================================
 ' Tu dong chon diem den da dang theo loai & gan trung tam Nha Trang nhat
 ' ===================================================================
-Public Function TuDongChonDiemDen(ByVal maLT As String, ByVal soDiemNgay As Integer) As Long
-    Dim db As DAO.Database, rs As DAO.Recordset, soNgay As Long, can As Long
+Public Function TuDongChonDiemDen(ByVal maLT As String, ByVal tongSoDiem As Integer) As Long
+    Dim db As DAO.Database, rs As DAO.Recordset, can As Long
     Dim hLat As Double, hLng As Double, ma() As String, loai() As String, distArr() As Double, dung() As Boolean, n As Long
     Dim types() As String, nt As Long, i As Long, j As Long, r As Long, them As Long, vong As Long, best As Long
     Set db = CurrentDb
     Set rs = db.OpenRecordset("SELECT NgayBD, NgayKT FROM LichTrinh WHERE MaLT=" & SQ(maLT), dbOpenSnapshot)
     If rs.EOF Then Exit Function
-    soNgay = rs!NgayKT - rs!NgayBD + 1
     rs.Close
     hLat = START_LAT: hLng = START_LNG
-    can = soNgay * soDiemNgay - DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(maLT))
+    If tongSoDiem < 1 Then tongSoDiem = 3
+    can = tongSoDiem - DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(maLT))
     If can <= 0 Then Exit Function
     Set rs = db.OpenRecordset("SELECT MaDDDV, MaLoaiDDDV, ShapeDDDV FROM DiemDenDichVu WHERE MaDDDV NOT IN (SELECT MaDDDV FROM ChiTietLichTrinh WHERE MaLT=" & SQ(maLT) & ")", dbOpenSnapshot)
     n = 0

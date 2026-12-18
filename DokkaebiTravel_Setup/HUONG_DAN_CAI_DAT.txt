@@ -10,7 +10,12 @@ Cách cài đặt:
 2. Bấm nút 'Cài đặt ngay' để tự động cài đặt phần mềm và tạo biểu tượng ngoài Desktop.
 3. Mở biểu tượng 'Dokkaebi Travel' ngoài màn hình Desktop để sử dụng!
 
-Tài khoản đăng nhập thử nghiệm:
-  - Quản trị viên : admin / admin123
-  - Nhân viên     : nhanvien / 123456
-  - Khách hàng    : khachhang / 123456
+Kiểm chứng trực tuyến & Mã nguồn:
+  - Web PWA / Cloud API : https://dokkaebi-travel-gis.vercel.app
+  - Kho mã nguồn GitHub : https://github.com/Ddcc0022/dokkaebi-travel-gis
+  - Phát hành v11.0     : https://github.com/Ddcc0022/dokkaebi-travel-gis/releases/tag/v11.0
+
+Tài khoản đăng nhập thử nghiệm (mật khẩu mặc định 123456):
+  - Quản trị viên : nv01 / 123456
+  - Nhân viên     : nv02 / 123456
+  - Khách hàng    : kh001 / 123456 (hoặc đăng ký tài khoản mới)

@@ -106,7 +106,7 @@ def build_rptLichTrinh(a, logo_path):
         c.ThuTu, c.NgayThamQuan, c.GioDen,
         IIf(IsNull(c.GioDen), Null, DateAdd('n', Nz(l.ThoiLuongThamQuan, 60), c.GioDen)) AS GioDi,
         d.TenDDDV, Nz(c.SoLuongVeDDDV,1) * Nz(d.GiaVe, 0) AS ThanhTienVe,
-        IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS ThanhTienDVDK,
+        CCur(0) AS ThanhTienDVDK,
         l.TenLoaiDDDV, l.ThoiLuongThamQuan, x.TenXP,
         IIf(c.GioDen Is Null, 'Chờ tối ưu', IIf(c.NgayThamQuan < Date(), 'Đã tham quan', 'Chưa đi')) AS TTDiem
         FROM ((((((LichTrinh AS lt INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)
@@ -182,9 +182,9 @@ def build_rptChiPhiLichTrinh(a, logo_path):
         c.ThuTu, Nz(c.NgayThamQuan, lt.NgayBD) AS NgaySuDung, c.GioDen,
         d.TenDDDV, Nz(d.GiaVe, 0) AS GiaVe, Nz(c.SoLuongVeDDDV, 1) AS SoLuongVeDDDV,
         Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) AS ThanhTienVe,
-        IIf(IsNull(c.SoLuongDVDK), '-', 'DVĐK x' & Nz(c.SoLuongDVDK, 0)) AS DVDKMoTa,
-        IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS ThanhTienDVDK,
-        Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) + IIf(IsNull(c.SoLuongDVDK), 0, Nz(c.SoLuongDVDK, 0) * GiaDVDKTheoXP(d.MaXP)) AS TongThanhTien,
+        '-' AS DVDKMoTa,
+        CCur(0) AS ThanhTienDVDK,
+        Nz(c.SoLuongVeDDDV, 1) * Nz(d.GiaVe, 0) AS TongThanhTien,
         IIf(c.GioDen Is Null, 'Chờ tối ưu', IIf(c.NgayThamQuan < Date(), 'Đã tham quan', 'Chưa đi')) AS TrangThai
         FROM (((((ChiTietLichTrinh AS c INNER JOIN LichTrinh AS lt ON c.MaLT = lt.MaLT)
         INNER JOIN KhachHang AS k ON lt.MaKH = k.MaKH)

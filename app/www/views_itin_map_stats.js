@@ -1197,12 +1197,13 @@ registerView("itineraries", async (arg = null) => {
   // 1. Tự chọn điểm (Preview only — NO DB write)
   document.getElementById("btnAutoPick").onclick = async () => {
     try {
-      const so = prompt("Số điểm đến gợi ý tối đa cho mỗi ngày (mặc định 3):", "3");
+      const so = prompt("Tổng số điểm đến dịch vụ muốn có trong lịch trình (tự phân bổ cho các ngày đã chọn, mặc định 3):", "3");
       if (so === null) return;
+      const tongSoDiem = Math.max(1, parseInt(so, 10) || 3);
       const res = await api("POST", "/api/itineraries/preview/auto-pick", {
         itinerary: collectHeader(),
         stops: draftStops,
-        soDiemNgay: Number(so || 3),
+        tongSoDiem,
         ...readSmartOptParams()
       });
       draftStops = (res.stops || draftStops).map(sanitizeStopV9);

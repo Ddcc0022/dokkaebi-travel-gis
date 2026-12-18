@@ -663,14 +663,28 @@ namespace DokkaebiApp
                 }
                 Console.WriteLine("[PASS] 6. All 6 Statistics Indicators (TK01-TK06) verified.");
 
-                // 7. Optimizer Preview (ZERO DB writes) + Optimizer LT003
+                // 7. Optimizer Preview (ZERO DB writes) + AutoPick Total/Day-Distribution + Optimizer LT003
                 var prevOpt = (Dictionary<string, object>)svc.PreviewOptimize(D(
                     "NgayBD", "2026-12-15", "NgayKT", "2026-12-16",
                     "items", new object[] { D("MaDDDV", dd1Id, "SoLuongVeDDDV", 2), D("MaDDDV", ddOtherForLt1, "SoLuongVeDDDV", 1) }));
                 if (TravelAlgorithms.Dbl(prevOpt["QuangDuong"], 0) <= 0 || !Convert.ToString(prevOpt["ShapeLT"] ?? "").StartsWith("LINESTRING(") || !prevOpt.ContainsKey("TongTienVe") || !prevOpt.ContainsKey("TongTienDVDK") || !prevOpt.ContainsKey("TongChiPhi") || !prevOpt.ContainsKey("TongThoiGianThamQuan"))
                     throw new Exception("Expected PreviewOptimize to compute positive QuangDuong, LINESTRING ShapeLT, TongTienVe, TongTienDVDK, TongChiPhi & TongThoiGianThamQuan.");
+                var prevAuto2 = (Dictionary<string, object>)svc.PreviewAutoPick(D(
+                    "NgayBD", "2026-12-17", "NgayKT", "2026-12-18", "tongSoDiem", 3, "items", new object[0]));
+                var autoStops2 = (List<Dictionary<string, object>>)prevAuto2["stops"];
+                var days2 = new HashSet<string>();
+                foreach (var st in autoStops2) days2.Add(Convert.ToString(st["NgayThamQuan"]));
+                if (autoStops2.Count != 3 || days2.Count != 2)
+                    throw new Exception("Expected PreviewAutoPick(tongSoDiem=3, 2 days) to pick 3 stops across 2 days.");
+                var prevAuto3 = (Dictionary<string, object>)svc.PreviewAutoPick(D(
+                    "NgayBD", "2026-12-17", "NgayKT", "2026-12-19", "tongSoDiem", 3, "items", new object[0]));
+                var autoStops3 = (List<Dictionary<string, object>>)prevAuto3["stops"];
+                var days3 = new HashSet<string>();
+                foreach (var st in autoStops3) days3.Add(Convert.ToString(st["NgayThamQuan"]));
+                if (autoStops3.Count != 3 || days3.Count != 3)
+                    throw new Exception("Expected PreviewAutoPick(tongSoDiem=3, 3 days) to pick 3 stops across 3 days.");
                 string optRes = TravelAlgorithms.ToiUuLichTrinh(db, lt3Id);
-                Console.WriteLine("[PASS] 7. PreviewOptimize & Optimizer " + lt3Id + " -> " + optRes.Split('\n')[0]);
+                Console.WriteLine("[PASS] 7. PreviewOptimize, PreviewAutoPick & Optimizer " + lt3Id + " -> " + optRes.Split('\n')[0]);
 
                 // 8. Real GIS Engine (WKT helpers, Layers, Wards, Locate, Buffer, Ward, Measure, Export)
                 double pLat, pLon;

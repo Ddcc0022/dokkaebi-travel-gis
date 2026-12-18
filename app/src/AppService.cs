@@ -2585,9 +2585,12 @@ namespace DokkaebiApp
             if (Session.IsKH && !string.Equals(Convert.ToString(lt["MaKH"] ?? ""), Session.MaKH, StringComparison.OrdinalIgnoreCase))
                 throw new ApiException("Bạn chỉ có thể chỉnh sửa lịch trình của chính mình.", 403);
 
+            int tongSoDiem = (body.ContainsKey("tongSoDiem") && body["tongSoDiem"] != null)
+                ? TravelAlgorithms.IntVal(body["tongSoDiem"], 0)
+                : ((body.ContainsKey("totalStops") && body["totalStops"] != null) ? TravelAlgorithms.IntVal(body["totalStops"], 0) : 0);
             int perDay = Math.Max(1, TravelAlgorithms.IntVal(body.ContainsKey("soDiemNgay") ? body["soDiemNgay"] : 3, 3));
             string uuTien = S(body, "MaLoaiUuTien");
-            int added = TravelAlgorithms.TuDongChonDiemDen(_db, maLT, perDay, uuTien);
+            int added = TravelAlgorithms.TuDongChonDiemDen(_db, maLT, perDay, uuTien, tongSoDiem);
             return new Dictionary<string, object>
             {
                 { "added", added },
@@ -3232,16 +3235,25 @@ namespace DokkaebiApp
             var draft = ExtractPreviewDraft(body);
             ValidateDraftDatesIfPresent(draft);
             var stops = TravelAlgorithms.EnrichDraftStops(_db, ExtractPreviewStops(body, draft));
+            int tongSoDiem = (body.ContainsKey("tongSoDiem") && body["tongSoDiem"] != null)
+                ? TravelAlgorithms.IntVal(body["tongSoDiem"], 0)
+                : ((body.ContainsKey("totalStops") && body["totalStops"] != null) ? TravelAlgorithms.IntVal(body["totalStops"], 0) : 0);
             int perDay = Math.Max(1, TravelAlgorithms.IntVal(body.ContainsKey("soDiemNgay") ? body["soDiemNgay"] : 3, 3));
 
-            int added = TravelAlgorithms.PreviewAutoPick(_db, draft, stops, perDay);
+            int added = TravelAlgorithms.PreviewAutoPick(_db, draft, stops, perDay, tongSoDiem);
             stops = TravelAlgorithms.EnrichDraftStops(_db, stops);
-            double tongKm; string shapeLT;
-            TravelAlgorithms.RecalcDraftMetrics(draft, stops, out tongKm, out shapeLT);
+            double tongKm = 0; string shapeLT = null;
+            if (stops.Count > 0)
+                TravelAlgorithms.PreviewOptimize(_db, draft, stops, out tongKm, out shapeLT);
+            else
+                TravelAlgorithms.RecalcDraftMetrics(draft, stops, out tongKm, out shapeLT);
             double ticketTotal = TravelAlgorithms.ComputeDraftTicketTotal(stops);
             double serviceTotal = TravelAlgorithms.ComputeDraftServiceTotal(stops);
             double totalCost = Math.Round(ticketTotal + serviceTotal, 0);
             int visitMins = TravelAlgorithms.ComputeDraftVisitMinutes(stops);
+            DateTime bdDt = TravelAlgorithms.ParseDate(draft.ContainsKey("NgayBD") ? draft["NgayBD"] : null, DateTime.Today);
+            DateTime ktDt = TravelAlgorithms.ParseDate(draft.ContainsKey("NgayKT") ? draft["NgayKT"] : null, bdDt);
+            int soNgay = Math.Max(1, (ktDt - bdDt).Days + 1);
 
             return new Dictionary<string, object>
             {
@@ -3260,8 +3272,10 @@ namespace DokkaebiApp
                 { "tongChiPhi", totalCost },
                 { "TongThoiGianThamQuan", visitMins },
                 { "message", added > 0
-                    ? "Đã gợi ý thêm " + added + " điểm đến trên màn hình (chưa lưu vào hệ thống — bấm Lưu để lưu)!"
-                    : "Lịch trình đã đủ số điểm tham quan dự kiến." }
+                    ? string.Format("Đã gợi ý thêm {0} điểm đến (tổng {1} điểm, phân bổ cho {2} ngày trên màn hình — bấm Lưu để ghi vào hệ thống)!", added, stops.Count, soNgay)
+                    : (stops.Count > 0
+                        ? string.Format("Lịch trình đã có đủ {0} điểm đến và đã phân bổ đều cho {1} ngày.", stops.Count, soNgay)
+                        : "Không tìm thấy điểm đến phù hợp để gợi ý.") }
             };
         }
 

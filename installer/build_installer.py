@@ -155,7 +155,12 @@ def build_all_packages():
         "   (Nếu Windows SmartScreen hỏi, bấm 'More info' -> 'Run anyway').\r\n"
         "2. Bấm nút 'Cài đặt ngay' để tự động cài đặt phần mềm và tạo biểu tượng ngoài Desktop.\r\n"
         "3. Mở biểu tượng 'Dokkaebi Travel' ngoài màn hình Desktop để sử dụng!\r\n"
-        "4. Đăng nhập bằng Tên đăng nhập và Mật khẩu đã được cấp hoặc bấm Đăng ký tài khoản Khách hàng mới.\r\n"
+        "4. Đăng nhập bằng tài khoản mẫu (mật khẩu 123456):\r\n"
+        "   - Quản trị viên : nv01 / 123456\r\n"
+        "   - Nhân viên     : nv02 / 123456\r\n"
+        "   - Khách hàng    : kh001 / 123456 (hoặc đăng ký tài khoản mới)\r\n"
+        "5. Kiểm chứng bản Web PWA / Cloud API: https://dokkaebi-travel-gis.vercel.app\r\n"
+        "   Kho mã nguồn GitHub: https://github.com/Ddcc0022/dokkaebi-travel-gis\r\n"
     )
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.write(OUT_SETUP_EXE, "DokkaebiTravel_Setup.exe")

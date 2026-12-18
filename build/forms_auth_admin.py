@@ -232,7 +232,7 @@ def build_frmMenuChinh(a, logo_path):
         ("lblK3", "KHÁCH HÀNG", C_GREEN),
         ("lblK4", "LỊCH TRÌNH DU LỊCH", C_ACCENT),
         ("lblK5", "CHẶNG THAM QUAN", C_PRIMARY),
-        ("lblK6", "CHẶNG CÓ DV ĐI KÈM", C_GREEN),
+        ("lblK6", "CHẶNG ĐÃ TỐI ƯU", C_GREEN),
     ]
     for i, (kn, kt, kc) in enumerate(kpis):
         kx = 0.4 + i * 4.2
@@ -249,7 +249,7 @@ def build_frmMenuChinh(a, logo_path):
     fb.card(xs[0], y1, cw, ch, "QUẢN TRỊ HỆ THỐNG", accent=C_PRIMARY)
     fb.button("cmdTaiKhoan", xs[0] + 0.35, y1 + 1.05, cw - 0.7, 1.08, "Quản lý Nhân sự & Hồ sơ truy cập", bg=C_PRIMARY)
     fb.button("cmdSaoLuu", xs[0] + 0.35, y1 + 2.38, cw - 0.7, 1.08, "Sao lưu & Khôi phục dữ liệu", bg=C_PRIMARY2)
-    fb.button("cmdTroGiup", xs[0] + 0.35, y1 + 3.71, cw - 0.7, 1.08, "Trợ giúp & 15 RBTV R1–R15", bg=C_GRAY)
+    fb.button("cmdTroGiup", xs[0] + 0.35, y1 + 3.71, cw - 0.7, 1.08, "Trợ giúp & 14 RBTV R1–R14", bg=C_GRAY)
 
     # Quan ly diem den dich vu
     fb.card(xs[1], y1, cw, ch, "QUẢN LÝ ĐIỂM ĐẾN DỊCH VỤ", accent=C_PRIMARY)
@@ -302,11 +302,11 @@ Public Sub CapNhatThongKe()
     If IsKH() And CurMaKH() <> "" Then
         Me!lblK4.Caption = DCount("*", "LichTrinh", "MaKH=" & SQ(CurMaKH()))
         Me!lblK5.Caption = DCount("*", "ChiTietLichTrinh", "MaLT IN (SELECT MaLT FROM LichTrinh WHERE MaKH=" & SQ(CurMaKH()) & ")")
-        Me!lblK6.Caption = DCount("*", "ChiTietLichTrinh", "MaLT IN (SELECT MaLT FROM LichTrinh WHERE MaKH=" & SQ(CurMaKH()) & ") AND SoLuongDVDK Is Not Null")
+        Me!lblK6.Caption = DCount("*", "ChiTietLichTrinh", "MaLT IN (SELECT MaLT FROM LichTrinh WHERE MaKH=" & SQ(CurMaKH()) & ") AND GioDen Is Not Null")
     Else
         Me!lblK4.Caption = DCount("*", "LichTrinh")
         Me!lblK5.Caption = DCount("*", "ChiTietLichTrinh")
-        Me!lblK6.Caption = DCount("*", "ChiTietLichTrinh", "SoLuongDVDK Is Not Null")
+        Me!lblK6.Caption = DCount("*", "ChiTietLichTrinh", "GioDen Is Not Null")
     End If
     PhanQuyen
 End Sub

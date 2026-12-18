@@ -27,7 +27,7 @@ EXPECTED_SCHEMA = {
     "LoaiKH": ["MaLoaiKH", "TenLoaiKH"],
     "KhachHang": ["MaKH", "MaLoaiKH", "HoKH", "TenKH", "NgaySinh", "DiaChi", "SDT", "GioiTinh", "Gmail"],
     "LichTrinh": ["MaLT", "MaNV", "MaKH", "NgayBD", "NgayKT", "QuangDuong", "ShapeLT"],
-    "ChiTietLichTrinh": ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV", "SoLuongDVDK"],
+    "ChiTietLichTrinh": ["MaDDDV", "MaLT", "ThuTu", "NgayThamQuan", "GioDen", "SoLuongVeDDDV"],
 }
 
 
@@ -67,7 +67,7 @@ def main():
     assert app.IsCompiled, "VBA project chua bien dich!"
     p("  IsCompiled = True")
 
-    p("=== 2. KIEM TRA 11 BANG ERD (53 COT), 10 QUAN HE FK LOOKUP & 14 QUERYDEFS ===")
+    p("=== 2. KIEM TRA 11 BANG ERD (52 COT), 10 QUAN HE FK LOOKUP & 14 QUERYDEFS ===")
     tbls = [db.TableDefs(i).Name for i in range(db.TableDefs.Count) if not db.TableDefs(i).Name.startswith("MSys")]
     qrys = [db.QueryDefs(i).Name for i in range(db.QueryDefs.Count) if not db.QueryDefs(i).Name.startswith("~")]
     rels = [db.Relations(i).Name for i in range(db.Relations.Count) if not db.Relations(i).Name.startswith("MSys")]
@@ -82,7 +82,7 @@ def main():
         act_cols = [td.Fields(i).Name for i in range(td.Fields.Count)]
         assert act_cols == exp_cols, f"Cot bang {tb_n} sai: {act_cols} != {exp_cols}"
         total_cols += len(act_cols)
-    assert total_cols == 53, f"Tong so cot phai la 53, thay {total_cols}"
+    assert total_cols == 52, f"Tong so cot phai la 52, thay {total_cols}"
     p(f"  [Schema 100% Match] Toan bo 11 bang & {total_cols} cot khop chinh xac ERD!")
 
     assert len(qrys) == 14, f"Phai co 14 QueryDefs, thay {len(qrys)}"
@@ -123,7 +123,7 @@ def main():
             assert "DoanhThuVe" in fnames and "DoanhThuDVDK" in fnames
         p("  [Query OK] %-28s -> %d rows" % (qn, cnt))
 
-    p("=== 3. KIEM TRA 15 RANG BUOC TOAN VEN PHI KHOA R1 - R15 ===")
+    p("=== 3. KIEM TRA 14 RANG BUOC TOAN VEN PHI KHOA R1 - R14 ===")
     # R1: LichTrinh NgayKT >= NgayBD
     expect_fail(db, "INSERT INTO LichTrinh (MaLT,MaNV,MaKH,NgayBD,NgayKT,QuangDuong) VALUES ('LTTEST','NV02','KH001',#2026-12-20#,#2026-12-18#,0)", "R1 NgayKT >= NgayBD")
     # R2: QuangDuong >= 0 va ShapeLT -> QuangDuong > 0
@@ -167,9 +167,6 @@ def main():
     p("  [PASS Constraint] R13 (MaLT, ThuTu) duy nhat & cho phep nhieu ThuTu Null -> OK")
     # R14: DiemDenDichVu GiaVe >= 0
     expect_fail(db, "INSERT INTO DiemDenDichVu (MaDDDV,MaLoaiDDDV,MaXP,TenDDDV,GioMo,GioDong,ShapeDDDV,GiaVe) VALUES ('DDTEST','DT','XP01','Test',#07:00:00#,#17:00:00#,'POINT(109.1950 12.2400)',-1000)", "R14 GiaVe >= 0")
-    # R15: SoLuongDVDK > 0 (hoac Null)
-    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,SoLuongDVDK) VALUES ('DD10','LT003',0)", "R15 SoLuongDVDK > 0")
-    expect_fail(db, "INSERT INTO ChiTietLichTrinh (MaDDDV,MaLT,SoLuongDVDK) VALUES ('DD10','LT003',-2)", "R15 SoLuongDVDK am")
 
     p("=== 4. KIEM TRA DANG NHAP KHONG MAT KHAU, POPUP=NO, NAVPANE & 23 FORMS/SUBFORMS ===")
     assert bool(db.Properties("StartupShowDBWindow").Value) is True, "StartupShowDBWindow phai bat True!"

@@ -28,15 +28,11 @@ def build_subChiTietLichTrinh(a):
     fb.textbox("ThanhTienVe", 12.9, 0.2, 2.0,
                source='=IIf(IsNull([MaDDDV]),0,Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0))',
                label="Tiền vé (đ)", lw=0, fmt="#,##0", locked=True, col_width=1.8)
-    fb.textbox("SoLuongDVDK", 15.0, 0.2, 1.4, source="SoLuongDVDK", label="SL DVĐK", lw=0, col_width=1.3, align=2)
-    fb.textbox("ThanhTienDVDK", 16.5, 0.2, 2.1,
-               source='=IIf(IsNull([SoLuongDVDK]) Or IsNull([MaDDDV]),0,Nz([SoLuongDVDK],0)*GiaDVDKTheoXP(DLookup("MaXP","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'")))',
-               label="Tiền DVĐK (đ)", lw=0, fmt="#,##0", locked=True, col_width=1.9)
-    fb.textbox("TrangThai", 18.7, 0.2, 2.3,
+    fb.textbox("TrangThai", 15.0, 0.2, 2.3,
                source='=IIf(IsNull([GioDen]),"Chờ tối ưu",IIf([NgayThamQuan]<Date(),"Đã tham quan","Chưa đi"))',
                label="Trạng thái", lw=0, locked=True, col_width=2.1)
-    fb.textbox("GhiChu", 21.1, 0.2, 4.0,
-               source='="Vé: " & Nz([SoLuongVeDDDV],1) & " (" & Format(Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0),"#,##0") & "đ)" & IIf(IsNull([SoLuongDVDK]),""," | DVĐK x" & Nz([SoLuongDVDK],0))',
+    fb.textbox("GhiChu", 17.4, 0.2, 4.0,
+               source='="Vé: " & Nz([SoLuongVeDDDV],1) & " (" & Format(Nz([SoLuongVeDDDV],1)*Nz(DLookup("GiaVe","DiemDenDichVu","MaDDDV=\'" & [MaDDDV] & "\'"),0),"#,##0") & "đ)"',
                label="Ghi chú (tính động)", lw=0, locked=True, col_width=4.2)
 
     code = r'''
@@ -87,11 +83,6 @@ Private Sub Form_BeforeUpdate(Cancel As Integer)
     End If
     If Not IsNull(Me!SoLuongVeDDDV) And Val(Nz(Me!SoLuongVeDDDV, 0)) <= 0 Then
         MsgW "R12: Số lượng vé điểm đến phải lớn hơn 0!", vbExclamation
-        Cancel = True
-        Exit Sub
-    End If
-    If Not IsNull(Me!SoLuongDVDK) And Val(Nz(Me!SoLuongDVDK, 0)) <= 0 Then
-        MsgW "R15: Số lượng dịch vụ đi kèm phải lớn hơn 0!", vbExclamation
         Cancel = True
         Exit Sub
     End If
@@ -276,8 +267,8 @@ Public Sub CapNhatTongChiPhi()
     Me!txtTongChiPhi = FmtTien(tongCP)
     Me!txtTongThoiGian = tongTG & " phút (" & Format(Round(tongTG / 60, 1), "0.#") & " giờ)"
     c1 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m))
-    c2 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m) & " AND SoLuongDVDK Is Not Null")
-    Me!lblTomTatLT.Caption = "Lịch trình " & m & ": " & soNgay & " ngày  |  " & c1 & " điểm (" & c2 & " có DVĐK)  |  Vé: " & FmtTien(tienVe) & "  |  DVĐK: " & FmtTien(tienDV) & "  |  Tổng: " & FmtTien(tongCP) & "  |  " & Format(Nz(Me!QuangDuong, 0), "0.00") & " km"
+    c2 = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(m) & " AND GioDen Is Not Null")
+    Me!lblTomTatLT.Caption = "Lịch trình " & m & ": " & soNgay & " ngày  |  " & c1 & " điểm (" & c2 & " đã xếp giờ)  |  Vé: " & FmtTien(tienVe) & "  |  Tổng: " & FmtTien(tongCP) & "  |  " & Format(Nz(Me!QuangDuong, 0), "0.00") & " km"
     Me!cmdTab1.Caption = "Lộ trình điểm đến (" & c1 & ")"
     Me!cmdTab2.Caption = "GIS && Chi tiết (" & c1 & ")"
     Me!lstSuCo.RowSource = "SELECT Format(NgayThamQuan,'dd/mm/yyyy') AS [Ngày], MaDDDV AS [Mã điểm], TenDDDV AS [Điểm đến], TrangThai AS [Trạng thái], GhiChu AS [Chi tiết vé & DV đi kèm] FROM qryChiTietLichTrinhFull WHERE MaLT=" & SQ(m) & " ORDER BY NgayThamQuan, GioDen, ThuTu"
@@ -481,15 +472,25 @@ Private Sub cmdXoa_Click()
 End Sub
 
 Private Sub cmdTuChon_Click()
-    Dim them As Long
+    Dim them As Long, inp As String, tong As Long, tongHienTai As Long, soNgay As Long
     If Not KiemTraHopLeCoBan() Then Exit Sub
-    them = TuDongChonDiemDen(Me!MaLT, 3)
+    inp = InputBox("Tổng số điểm đến dịch vụ muốn có trong lịch trình (tự phân bổ cho các ngày đã chọn):", "Tự chọn điểm đến", "3")
+    If Trim$(inp) = "" Then Exit Sub
+    tong = CLng(Val(inp))
+    If tong < 1 Then tong = 3
+    them = TuDongChonDiemDen(Me!MaLT, tong)
+    If DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(Me!MaLT)) > 0 Then
+        Call ToiUuLichTrinh(Me!MaLT)
+    End If
     LamMoiChiTiet
     ChonTab 1
+    tongHienTai = DCount("*", "ChiTietLichTrinh", "MaLT=" & SQ(Me!MaLT))
+    soNgay = DateDiff("d", Me!NgayBD, Me!NgayKT) + 1
+    If soNgay < 1 Then soNgay = 1
     If them > 0 Then
-        MsgW "Đã tự động chọn thêm " & them & " điểm đến đa dạng gần trung tâm Nha Trang." & vbCrLf & "Hãy bấm '2. TỐI ƯU LỘ TRÌNH' để sắp xếp giờ & quãng đường ngắn nhất!", vbInformation
+        MsgW "Đã tự động chọn thêm " & them & " điểm đến (tổng " & tongHienTai & " điểm) và phân bổ cho " & soNgay & " ngày đã chọn!", vbInformation
     Else
-        MsgW "Số lượng điểm đến trong lịch trình đã đủ (3 điểm/ngày). Bạn vẫn có thể thêm thủ công ở bảng bên dưới.", vbInformation
+        MsgW "Lịch trình đã có đủ " & tongHienTai & " điểm đến và đã phân bổ đều cho " & soNgay & " ngày đã chọn.", vbInformation
     End If
 End Sub
 
@@ -577,16 +578,16 @@ End Sub
 def build_frmDeXuatDVDK(a):
     fb = FormBuilder(a, "frmDeXuatDVDK", "Đề xuất & Đăng ký Dịch vụ đi kèm cho chặng (R15)", 22.0, 13.0,
                      popup=False, modal=False, allow_add=False, allow_del=False)
-    fb.header("ĐĂNG KÝ & ĐỀ XUẤT DỊCH VỤ ĐI KÈM CÙNG XÃ / PHƯỜNG (R15)",
-              "Chọn chặng (MaDDDV), duyệt gợi ý hoặc toàn bộ đối tác DVDiKem, nhập SL & bấm Đăng ký DV vào chặng")
+    fb.header("GỢI Ý & TRA CỨU DỊCH VỤ ĐI KÈM CÙNG XÃ / PHƯỜNG",
+              "Chọn chặng (MaDDDV), duyệt gợi ý hoặc toàn bộ đối tác DVDiKem để tham khảo & ước tính chi phí")
 
     fb.card(0.35, 1.75, 21.3, 2.55, "Chọn lịch trình, chặng điểm đến & bộ lọc gợi ý")
     fb.combo("cboMaLT", 0.65, 2.55, 5.6,
              row_source="SELECT lt.MaLT, k.HoKH & ' ' & k.TenKH AS Khach FROM LichTrinh lt INNER JOIN KhachHang k ON lt.MaKH=k.MaKH ORDER BY lt.MaLT DESC",
              col_count=2, widths_cm=[1.4, 3.8], label="Lịch trình:", lw=1.75)
     fb.combo("cboDiemDen", 6.45, 2.55, 7.2,
-             row_source="SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV, x.TenXP, c.MaDVDK, c.SoLuongDVDK FROM (ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP WHERE 1=0",
-             col_count=5, widths_cm=[0, 4.8, 2.2, 1.2, 0.9], limit_to_list=True, label="Chặng (*):", lw=1.75)
+             row_source="SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV, x.TenXP FROM (ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP WHERE 1=0",
+             col_count=3, widths_cm=[0, 4.9, 2.3], limit_to_list=True, label="Chặng (*):", lw=1.75)
     fb.combo("cboLoaiDV", 13.85, 2.55, 4.95,
              row_source="SELECT MaLoaiDVDK, TenLoaiDVDK FROM LoaiDVDK ORDER BY TenLoaiDVDK",
              col_count=2, widths_cm=[0, 3.4], limit_to_list=True, label="Loại DV:", lw=1.45)
@@ -602,13 +603,13 @@ def build_frmDeXuatDVDK(a):
                row_source="SELECT g.MaDVDK AS [Mã], g.TenDVDK AS [Tên dịch vụ đối tác], g.TenLoaiDVDK AS [Loại DV], g.TenXP AS [Xã/Phường], g.TenDDDV AS [Gần điểm đến], Format(g.ChiPhi,'#,##0') & ' đ' AS [Giá TK], Format(g.KhoangCachKm,'0.00') & ' km' AS [Cách] FROM qryGoiYDVDK g WHERE 1=0",
                col_count=7, widths_cm=[1.0, 3.1, 2.0, 1.75, 2.15, 1.45, 1.05])
 
-    fb.card(13.9, 4.48, 7.75, 8.2, "Chi tiết đối tác & Gán vào chặng (R15)")
+    fb.card(13.9, 4.48, 7.75, 8.2, "Chi tiết đối tác & Ước tính chi phí")
     fb.textbox("txtChiTietDV", 14.2, 5.25, 7.15, 3.05, lw=0, locked=True, scroll=True, bg=C_LIGHT)
-    fb.textbox("txtSoLuongDVDK", 14.2, 8.45, 3.35, label="SL DVĐK (*):", lw=2.05, default="1", align=2)
-    fb.button("cmdLuuDVDK", 17.7, 8.43, 3.65, 0.72, "✓ Đăng ký DV vào chặng", bg=C_GREEN, size=8)
-    fb.button("cmdXoaDVDK", 14.2, 9.25, 3.35, 0.68, "✕ Bỏ DV khỏi chặng", bg=C_RED, size=8)
-    fb.label(17.7, 9.28, 3.65, 0.65, "Tổng CP: 0 đ", size=8, bold=True, color=C_GREEN, name="lblTongVe")
-    fb.label(14.2, 10.02, 7.15, 0.72, "R15: Khi gán dịch vụ đi kèm (MaDVDK), bắt buộc SoLuongDVDK > 0.", size=8, color=C_GRAY, name="lblGhiChu")
+    fb.textbox("txtSoLuongDVDK", 14.2, 8.45, 3.35, label="SL tham khảo:", lw=2.05, default="1", align=2)
+    fb.button("cmdLuuDVDK", 17.7, 8.43, 3.65, 0.72, "✓ Ước tính chi phí DV", bg=C_GREEN, size=8)
+    fb.button("cmdXoaDVDK", 14.2, 9.25, 3.35, 0.68, "↺ Đặt lại SL = 1", bg=C_RED, size=8)
+    fb.label(17.7, 9.28, 3.65, 0.65, "Tiền vé: 0 đ", size=8, bold=True, color=C_GREEN, name="lblTongVe")
+    fb.label(14.2, 10.02, 7.15, 0.72, "Tra cứu gợi ý đối tác DVDiKem cùng Xã/Phường qua qryGoiYDVDK (đặt nhiều DV thực hiện trên App).", size=8, color=C_GRAY, name="lblGhiChu")
     fb.button("cmdGoogleMap", 14.2, 10.88, 3.45, 0.76, "Vị trí Google Maps", bg=C_PRIMARY2, size=8)
     fb.button("cmdInDuToan", 17.85, 10.88, 3.5, 0.76, "In Phiếu dự toán", bg=C_ACCENT, size=8)
     fb.button("cmdBanDoAll", 14.2, 11.74, 3.45, 0.66, "Bản đồ ĐT DV (QTV)", bg=C_GREEN, size=8)
@@ -622,7 +623,7 @@ Public Sub NapDiemDen(Optional ByVal giuChon As String = "")
     m = Trim$(Nz(Me!cboMaLT, ""))
     If m = "" Then Exit Sub
     curDD = IIf(giuChon <> "", giuChon, Trim$(Nz(Me!cboDiemDen, "")))
-    Me!cboDiemDen.RowSource = "SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV & IIf(IsNull(c.SoLuongDVDK),'',' [DVĐK x' & Nz(c.SoLuongDVDK,0) & ']'), x.TenXP, Nz(c.SoLuongDVDK,1) " & _
+    Me!cboDiemDen.RowSource = "SELECT c.MaDDDV, Nz(c.ThuTu,0) & '. ' & d.TenDDDV, x.TenXP " & _
         "FROM (ChiTietLichTrinh c INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN XaPhuong x ON d.MaXP=x.MaXP " & _
         "WHERE c.MaLT=" & SQ(m) & " ORDER BY c.NgayThamQuan, c.GioDen, c.ThuTu, d.TenDDDV"
     If Me!cboDiemDen.ListCount > 0 Then
@@ -634,7 +635,7 @@ Public Sub NapDiemDen(Optional ByVal giuChon As String = "")
             End If
         Next
         If found Then Me!cboDiemDen = curDD Else Me!cboDiemDen = Me!cboDiemDen.ItemData(0)
-        Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(3), 1)
+        Me!txtSoLuongDVDK = 1
     Else
         Me!cboDiemDen = Null
         Me!txtSoLuongDVDK = 1
@@ -732,7 +733,6 @@ Private Sub cboMaLT_AfterUpdate()
 End Sub
 
 Private Sub cboDiemDen_AfterUpdate()
-    If Not IsNull(Me!cboDiemDen) Then Me!txtSoLuongDVDK = Nz(Me!cboDiemDen.Column(3), 1)
     NapGoiY
 End Sub
 
@@ -752,7 +752,7 @@ Private Sub cmdThemDVDiKem_Click()
 End Sub
 
 Private Sub cmdLuuDVDK_Click()
-    Dim m As String, dd As String, dv As String, sl As Long
+    Dim m As String, dd As String, dv As String, sl As Long, gia As Currency
     On Error GoTo EH
     m = Trim$(Nz(Me!cboMaLT, ""))
     dd = Trim$(Nz(Me!cboDiemDen, ""))
@@ -766,38 +766,25 @@ Private Sub cmdLuuDVDK_Click()
         Exit Sub
     End If
     If Not IsNumeric(Me!txtSoLuongDVDK) Or Val(Nz(Me!txtSoLuongDVDK, 0)) <= 0 Then
-        MsgW "R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải là số nguyên lớn hơn 0!", vbExclamation
+        MsgW "Số lượng tham khảo phải là số nguyên lớn hơn 0!", vbExclamation
         Me!txtSoLuongDVDK.SetFocus
         Exit Sub
     End If
     sl = CLng(Me!txtSoLuongDVDK)
-    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET SoLuongDVDK=" & sl & _
-                      " WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(dd), dbFailOnError
-    NapDiemDen dd
-    NapGoiY
-    LamMoiMenu
-    If CurrentProject.AllForms("frmLichTrinh").IsLoaded Then Forms("frmLichTrinh").LamMoiChiTiet
-    MsgW "Đã cập nhật số lượng DVĐK (" & dv & " / SL: " & sl & ") cho chặng [" & dd & "] của lịch trình [" & m & "].", vbInformation
+    gia = Nz(DLookup("ChiPhi", "LoaiDVDK", "MaLoaiDVDK=" & SQ(Nz(DLookup("MaLoaiDVDK", "DVDiKem", "MaDVDK=" & SQ(dv)), ""))), 0)
+    Me!lblTongVe.Caption = "Vé: " & FmtTien(TongTienVe(m)) & vbCrLf & "Ước tính DV: " & FmtTien(gia * sl)
+    MsgW "Ước tính dịch vụ đi kèm [" & dv & "] x " & sl & ": " & FmtTien(gia * sl) & vbCrLf & _
+         "(Tổng tiền vé lịch trình " & m & ": " & FmtTien(TongTienVe(m)) & ").", vbInformation
     Exit Sub
 EH:
-    MsgW "Không thể lưu dịch vụ đi kèm: " & Err.Description, vbExclamation
+    MsgW "Không thể tính ước tính dịch vụ đi kèm: " & Err.Description, vbExclamation
 End Sub
 
 Private Sub cmdXoaDVDK_Click()
-    Dim m As String, dd As String
-    On Error GoTo EH
+    Dim m As String
     m = Trim$(Nz(Me!cboMaLT, ""))
-    dd = Trim$(Nz(Me!cboDiemDen, ""))
-    If m = "" Or dd = "" Then Exit Sub
-    CurrentDb.Execute "UPDATE ChiTietLichTrinh SET SoLuongDVDK=Null WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(dd), dbFailOnError
-    NapDiemDen dd
-    NapGoiY
-    LamMoiMenu
-    If CurrentProject.AllForms("frmLichTrinh").IsLoaded Then Forms("frmLichTrinh").LamMoiChiTiet
-    MsgW "Đã bỏ dịch vụ đi kèm khỏi chặng [" & dd & "].", vbInformation
-    Exit Sub
-EH:
-    MsgW "Không thể xóa dịch vụ đi kèm: " & Err.Description, vbExclamation
+    Me!txtSoLuongDVDK = 1
+    If m <> "" Then Me!lblTongVe.Caption = "Vé: " & FmtTien(TongTienVe(m)) & vbCrLf & "DVĐK: 0 đ"
 End Sub
 
 Private Sub cmdGoogleMap_Click()
@@ -1036,21 +1023,19 @@ Private Sub cmdThucThi_Click()
             MsgW "Điểm thay thế [" & ddMoi & "] đã có sẵn trong lịch trình [" & m & "]!", vbExclamation
             Exit Sub
         End If
-        Set rsOld = db.OpenRecordset("SELECT ThuTu, NgayThamQuan, SoLuongVeDDDV, SoLuongDVDK FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbOpenSnapshot)
+        Set rsOld = db.OpenRecordset("SELECT ThuTu, NgayThamQuan, SoLuongVeDDDV FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbOpenSnapshot)
         If Not rsOld.EOF Then
             ttCu = rsOld!ThuTu
             ngayCu = rsOld!NgayThamQuan
             slVe = Nz(rsOld!SoLuongVeDDDV, 1)
-            slDV = rsOld!SoLuongDVDK
         Else
-            ttCu = Null: ngayCu = Null: slVe = 1: slDV = Null
+            ttCu = Null: ngayCu = Null: slVe = 1
         End If
         rsOld.Close
 
         db.Execute "DELETE FROM ChiTietLichTrinh WHERE MaLT=" & SQ(m) & " AND MaDDDV=" & SQ(ddCu), dbFailOnError
-        db.Execute "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV, SoLuongDVDK) VALUES (" & _
-                   SQ(ddMoi) & "," & SQ(m) & "," & IIf(IsNull(ttCu), "Null", CLng(ttCu)) & "," & SqlDate(ngayCu) & ",Null," & slVe & "," & _
-                   IIf(IsNull(slDV), "Null", CLng(slDV)) & ")", dbFailOnError
+        db.Execute "INSERT INTO ChiTietLichTrinh (MaDDDV, MaLT, ThuTu, NgayThamQuan, GioDen, SoLuongVeDDDV) VALUES (" & _
+                   SQ(ddMoi) & "," & SQ(m) & "," & IIf(IsNull(ttCu), "Null", CLng(ttCu)) & "," & SqlDate(ngayCu) & ",Null," & slVe & ")", dbFailOnError
         kq = "Thay thế " & ddCu & " -> " & ddMoi & " (" & lyDo & ")"
         If reOpt Then kqOpt = ToiUuLichTrinh(m, td) Else Call CapNhatQuangDuong(m)
     ElseIf pa = "BO" Then
@@ -1163,12 +1148,12 @@ Public Sub ChayThongKe()
             cols = 4: w = "3.2;8.2;5.0;5.8"
 
         Case "TK06"
-            Me!lblMoTaBC.Caption = "TK06: Doanh thu Vé tham quan && DV đi kèm dự kiến theo Loại điểm đến"
-            sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], Count(c.MaLT) AS [Số lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Format(Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Doanh thu vé], Format(Sum(IIf(IsNull(c.SoLuongDVDK),0,Nz(c.SoLuongDVDK,0)*GiaDVDKTheoXP(d.MaXP))),'#,##0') & ' đ' AS [Doanh thu DVĐK] " & _
+            Me!lblMoTaBC.Caption = "TK06: Doanh thu Vé tham quan dự kiến theo Loại điểm đến"
+            sql = "SELECT l.MaLoaiDDDV AS [Mã loại], l.TenLoaiDDDV AS [Loại điểm đến], Count(c.MaLT) AS [Số lượt], Sum(Nz(c.SoLuongVeDDDV,1)) AS [Tổng vé], Format(Avg(Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Giá vé TB], Format(Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0)),'#,##0') & ' đ' AS [Doanh thu vé] " & _
                   "FROM ((ChiTietLichTrinh c INNER JOIN LichTrinh lt ON c.MaLT=lt.MaLT) INNER JOIN DiemDenDichVu d ON c.MaDDDV=d.MaDDDV) INNER JOIN LoaiDDDV l ON d.MaLoaiDDDV=l.MaLoaiDDDV " & _
                   "WHERE lt.NgayBD Between " & SqlDate(tu) & " And " & SqlDate(den) & dkNam & _
-                  " GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV ORDER BY Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0) + IIf(IsNull(c.SoLuongDVDK),0,Nz(c.SoLuongDVDK,0)*GiaDVDKTheoXP(d.MaXP))) DESC, l.MaLoaiDDDV"
-            cols = 6: w = "2.0;6.2;2.2;2.5;5.0;5.0"
+                  " GROUP BY l.MaLoaiDDDV, l.TenLoaiDDDV ORDER BY Sum(Nz(c.SoLuongVeDDDV,1)*Nz(d.GiaVe,0)) DESC, l.MaLoaiDDDV"
+            cols = 6: w = "2.0;6.2;2.2;2.5;4.5;5.5"
     End Select
 
     Dim parts As Variant, twStr As String, idx As Integer
