@@ -122,29 +122,75 @@
     const safeName = String(filename || "Dokkaebi_BaoCao.pdf").replace(/[^A-Za-z0-9_.-]/g, "_");
     const ab = await blob.arrayBuffer();
     const u8 = new Uint8Array(ab);
+    const b64 = uint8ToBase64(u8);
 
-    // 1. Try Desktop Windows WebView2 native SaveFileDialog endpoint if running under C# Host
-    try {
-      const r = await fetch("/api/native/save-pdf", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: safeName, base64: uint8ToBase64(u8) })
-      });
-      if (r.ok) {
-        const j = await r.json().catch(() => null);
-        const d = (j && j.data) ? j.data : j;
-        if (d && d.cancelled) {
-          if (typeof showToast === "function") showToast("Đã hủy lưu tệp PDF.", "warn");
-          return { ok: false, cancelled: true };
+    // 0. Native Android APK bridge (MediaStore Downloads/DokkaebiTravel + FileProvider viewer/share)
+    if (window.DokkaebiNative && typeof window.DokkaebiNative.savePdfBase64 === "function") {
+      try {
+        const raw = window.DokkaebiNative.savePdfBase64(b64, safeName);
+        const res = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (res && res.ok) {
+          if (typeof showToast === "function") {
+            showToast(`Đã lưu tệp PDF vào ${res.savedTo || safeName}!`, "ok");
+          }
+          return { ok: true, filename: safeName, savedTo: res.savedTo || safeName };
         }
-        if (d && d.path) {
-          if (typeof showToast === "function") showToast(`Đã xuất tệp PDF thành công:\n${d.path}`, "ok");
-          return { ok: true, path: d.path };
-        }
+        const errMsg = (res && res.error) ? res.error : "Không thể lưu tệp PDF trên thiết bị Android.";
+        if (typeof showToast === "function") showToast(errMsg, "err");
+        return { ok: false, error: errMsg };
+      } catch (e) {
+        const errMsg = `Lỗi xuất PDF Android: ${e?.message || e}`;
+        if (typeof showToast === "function") showToast(errMsg, "err");
+        return { ok: false, error: errMsg };
       }
-    } catch {}
+    }
 
-    // 2. Standard browser / mobile / PWA Blob file download
+    const isCap = Boolean(window.Capacitor?.isNativePlatform?.());
+
+    // 1. Desktop Windows WebView2 native SaveFileDialog endpoint if running under C# Host
+    if (!isCap) {
+      try {
+        const r = await fetch("/api/native/save-pdf", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: safeName, base64: b64 })
+        });
+        if (r.ok) {
+          const j = await r.json().catch(() => null);
+          const d = (j && j.data) ? j.data : j;
+          if (d && d.cancelled) {
+            if (typeof showToast === "function") showToast("Đã hủy lưu tệp PDF.", "warn");
+            return { ok: false, cancelled: true };
+          }
+          if (d && d.path) {
+            if (typeof showToast === "function") showToast(`Đã xuất tệp PDF thành công:\n${d.path}`, "ok");
+            return { ok: true, path: d.path };
+          }
+        }
+      } catch {}
+    }
+
+    // 2. Web Share fallback when running in mobile PWA/Capacitor & file share is supported
+    if (isCap) {
+      try {
+        if (navigator.canShare && navigator.share) {
+          const f = new File([blob], safeName, { type: "application/pdf" });
+          if (navigator.canShare({ files: [f] })) {
+            await navigator.share({ files: [f], title: safeName });
+            if (typeof showToast === "function") showToast(`Đã chia sẻ/lưu PDF: ${safeName}`, "ok");
+            return { ok: true, filename: safeName };
+          }
+        }
+      } catch (e) {
+        if (e?.name === "AbortError") return { ok: false, cancelled: true };
+      }
+      if (typeof showToast === "function") {
+        showToast("Hãy cập nhật bản APK Dokkaebi Travel mới nhất (v11.0 / v13.1) để lưu & mở PDF trực tiếp trên Android.", "warn");
+      }
+      return { ok: false, error: "Unsupported WebView PDF download" };
+    }
+
+    // 3. Standard browser / desktop PWA Blob file download
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -154,16 +200,6 @@
     a.click();
     a.remove();
     setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 15000);
-
-    // 3. Optional Web Share fallback when running in Capacitor Android APK & File share is supported
-    try {
-      if (window.Capacitor?.isNativePlatform?.() && navigator.canShare && navigator.share) {
-        const f = new File([blob], safeName, { type: "application/pdf" });
-        if (navigator.canShare({ files: [f] })) {
-          await navigator.share({ files: [f], title: safeName });
-        }
-      }
-    } catch {}
 
     if (typeof showToast === "function") showToast(`Đã xuất file PDF: ${safeName}`, "ok");
     return { ok: true, filename: safeName };
