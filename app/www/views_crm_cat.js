@@ -204,7 +204,7 @@ registerView("destinations", async (openMa = null) => {
       loadList();
     };
   });
-  document.getElementById("ddTim").oninput = loadList;
+  document.getElementById("ddTim").oninput = debounceFn(loadList, 180);
   document.getElementById("ddLocXP").onchange = loadList;
   document.getElementById("ddResetLoc").onclick = () => {
     document.getElementById("ddTim").value = "";
@@ -688,7 +688,7 @@ registerView("customers", async () => {
 
   const kwEl = document.getElementById("khTim");
   const hangEl = document.getElementById("khHang");
-  if (kwEl) kwEl.oninput = loadList;
+  if (kwEl) kwEl.oninput = debounceFn(loadList, 180);
   if (hangEl) hangEl.onchange = loadList;
   const btnThem = document.getElementById("khThem");
   if (btnThem) btnThem.onclick = () => { selectCustomer(null); document.getElementById("khHo").focus(); };

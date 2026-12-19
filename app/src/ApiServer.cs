@@ -45,6 +45,7 @@ namespace DokkaebiApp
         private readonly Func<string, string, string> _nativeDialogCallback;
         private readonly bool _onlineProxy;
         private readonly string _cloudBaseUrl;
+        private long _cloudDownUntilTicks;
         private static readonly JavaScriptSerializer _js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         private HttpListener _listener;
         private Thread _acceptThread;
@@ -64,8 +65,9 @@ namespace DokkaebiApp
             try
             {
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
-                ServicePointManager.DefaultConnectionLimit = 32;
+                ServicePointManager.DefaultConnectionLimit = 64;
                 ServicePointManager.Expect100Continue = false;
+                ServicePointManager.MaxServicePointIdleTime = 60000;
             }
             catch { }
             Port = FindFreePort();
@@ -88,6 +90,25 @@ namespace DokkaebiApp
             _running = true;
             _acceptThread = new Thread(AcceptLoop) { IsBackground = true };
             _acceptThread.Start();
+            if (_onlineProxy)
+            {
+                // Pre-warm DNS + TCP + TLS handshake so the very first login click is instant
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        HttpWebRequest warm = (HttpWebRequest)WebRequest.Create(_cloudBaseUrl + "/api/me");
+                        warm.Method = "GET";
+                        warm.Proxy = null;
+                        warm.Timeout = 4500;
+                        warm.KeepAlive = true;
+                        warm.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                        using (HttpWebResponse r = (HttpWebResponse)warm.GetResponse()) { }
+                        Interlocked.Exchange(ref _cloudDownUntilTicks, 0);
+                    }
+                    catch { }
+                });
+            }
         }
 
         private void AcceptLoop()
@@ -203,15 +224,20 @@ namespace DokkaebiApp
         {
             if (!_onlineProxy || IsLocalOnlyApiPath(rawPath))
                 return false;
+            long downUntil = Interlocked.Read(ref _cloudDownUntilTicks);
+            if (downUntil > DateTime.UtcNow.Ticks)
+                return false;
             try
             {
                 string target = _cloudBaseUrl + (ctx.Request.RawUrl ?? rawPath);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(target);
                 req.Method = method;
+                req.Proxy = null;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
                 int timeoutMs = (rawPath.StartsWith("/api/ai/", StringComparison.OrdinalIgnoreCase) ||
                                  rawPath.StartsWith("/api/backup", StringComparison.OrdinalIgnoreCase) ||
                                  rawPath.StartsWith("/api/restore", StringComparison.OrdinalIgnoreCase))
-                                 ? 25000 : 6000;
+                                 ? 25000 : 8000;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
                 req.KeepAlive = true;
@@ -246,9 +272,15 @@ namespace DokkaebiApp
                 }
                 catch (WebException wex)
                 {
-                    if (wex.Response == null) return false;
+                    if (wex.Response == null)
+                    {
+                        // Circuit breaker: fail fast to offline SQLite for 15s when network is down
+                        Interlocked.Exchange(ref _cloudDownUntilTicks, DateTime.UtcNow.AddSeconds(15).Ticks);
+                        return false;
+                    }
                     cloudResp = (HttpWebResponse)wex.Response;
                 }
+                Interlocked.Exchange(ref _cloudDownUntilTicks, 0);
 
                 using (cloudResp)
                 using (MemoryStream outMs = new MemoryStream())
@@ -272,6 +304,7 @@ namespace DokkaebiApp
             }
             catch
             {
+                Interlocked.Exchange(ref _cloudDownUntilTicks, DateTime.UtcNow.AddSeconds(15).Ticks);
                 return false;
             }
         }
@@ -716,6 +749,42 @@ namespace DokkaebiApp
                     { "pts", new List<double[]> { new[] { fromLat, fromLng }, new[] { toLat, toLng } } }
                 };
             }
+            if (path == "/api/gis/routes-batch" && method == "POST")
+            {
+                double fromLat, fromLng;
+                TryParseDbl(Str(body, "fromLat"), out fromLat);
+                TryParseDbl(Str(body, "fromLng"), out fromLng);
+                var results = new List<object>();
+                if (body.ContainsKey("targets") && body["targets"] is System.Collections.IEnumerable)
+                {
+                    foreach (var item in (System.Collections.IEnumerable)body["targets"])
+                    {
+                        var td = item as Dictionary<string, object>;
+                        double toLat = 0, toLng = 0;
+                        if (td != null)
+                        {
+                            TryParseDbl(td.ContainsKey("lat") ? td["lat"] : null, out toLat);
+                            TryParseDbl(td.ContainsKey("lng") ? td["lng"] : null, out toLng);
+                        }
+                        if (fromLat == 0 || fromLng == 0 || toLat == 0 || toLng == 0)
+                        {
+                            results.Add(new Dictionary<string, object> { { "km", 0 }, { "minutes", 2 }, { "streets", new List<string> { "Tuyến đường Nha Trang" } }, { "pts", new List<double[]>() } });
+                            continue;
+                        }
+                        double km = Math.Round(GisEngine.HaversineKm(fromLat, fromLng, toLat, toLng) * 1.24, 2);
+                        int mins = Math.Max(2, (int)Math.Round((km / 28.0) * 60.0));
+                        results.Add(new Dictionary<string, object>
+                        {
+                            { "km", km },
+                            { "minutes", mins },
+                            { "kind", "road" },
+                            { "streets", new List<string> { "Tuyến đường Nha Trang" } },
+                            { "pts", new List<double[]> { new[] { fromLat, fromLng }, new[] { toLat, toLng } } }
+                        });
+                    }
+                }
+                return results;
+            }
             if (path == "/api/gis/save-export" && method == "POST")
             {
                 string format = Str(body, "format");
@@ -921,6 +990,16 @@ namespace DokkaebiApp
             else if (ext == ".gpx") mime = "application/gpx+xml; charset=utf-8";
 
             byte[] bytes = File.ReadAllBytes(path);
+            string rawPath = ctx.Request.Url.AbsolutePath ?? "";
+            if (rawPath.StartsWith("/assets/ol/", StringComparison.OrdinalIgnoreCase) ||
+                rawPath.StartsWith("/assets/tiles", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.AddHeader("Cache-Control", "public, max-age=86400");
+            }
+            else if (ext == ".html" || ext == ".js" || ext == ".css")
+            {
+                ctx.Response.AddHeader("Cache-Control", "no-cache");
+            }
             ctx.Response.StatusCode = 200;
             ctx.Response.ContentType = mime;
             ctx.Response.ContentLength64 = bytes.Length;

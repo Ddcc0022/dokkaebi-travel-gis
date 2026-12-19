@@ -103,7 +103,7 @@ function clearSwrCache() {
 
 function invalidateSwrForWrite(url) {
   const u = String(url || "");
-  if (u.includes("/gis/live-location")) return;
+  if (u.includes("/gis/live-location") || u.includes("/gis/routes-batch") || u.includes("/gis/route") || u.includes("/gis/measure") || u.includes("/gis/buffer") || u.includes("/ai/chat")) return;
   if (u.startsWith("/api/login") || u.startsWith("/api/logout") || u.startsWith("/api/guest") || u.startsWith("/api/register")) {
     state.gisLayersCache = null;
     clearSwrCache();
@@ -236,24 +236,51 @@ async function api(method, url, body) {
 
   const targetUrl = resolveApiUrl(url);
   const canCache = isRead && !url.startsWith("/api/session") && !url.startsWith("/api/me") && !url.includes("/gis/live") && !url.includes("/gis/route");
+  const timeoutMs = (url.startsWith("/api/ai/") || url.startsWith("/api/backup") || url.startsWith("/api/restore")) ? 28000 : 12000;
   const fetchFresh = async () => {
-    const resp = await fetch(targetUrl, opts);
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      if (resp.status === 401 && url !== "/api/login") setAuthToken("");
-      throw new Error(data.error || ("Lỗi kết nối " + resp.status));
-    }
-    const resTok = data.token || data.user?.token || data.data?.token;
-    if (resTok) setAuthToken(resTok);
-    if (url === "/api/logout") setAuthToken("");
-    if (canCache) {
-      state._swr.set(url, { ts: Date.now(), data: data.data });
-      if (url === "/api/lookups") {
-        try { localStorage.setItem("dkt_lookups_v11", JSON.stringify({ ts: Date.now(), data: data.data })); } catch {}
+    const maxAttempts = isRead ? 2 : 1;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const resp = await fetch(targetUrl, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+        if (isRead && attempt < maxAttempts && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+          await new Promise(r => setTimeout(r, 220));
+          continue;
+        }
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          if (resp.status === 401 && url !== "/api/login") setAuthToken("");
+          throw new Error(data.error || ("Lỗi kết nối " + resp.status));
+        }
+        const resTok = data.token || data.user?.token || data.data?.token;
+        if (resTok) setAuthToken(resTok);
+        if (url === "/api/logout") setAuthToken("");
+        if (canCache) {
+          state._swr.set(url, { ts: Date.now(), data: data.data });
+          if (url === "/api/lookups") {
+            try { localStorage.setItem("dkt_lookups_v11", JSON.stringify({ ts: Date.now(), data: data.data })); } catch {}
+          }
+          scheduleSaveSwrToStorage();
+        }
+        return data.data;
+      } catch (err) {
+        lastErr = err;
+        const isTransient = err?.name === "AbortError" || err instanceof TypeError;
+        if (isRead && attempt < maxAttempts && isTransient) {
+          await new Promise(r => setTimeout(r, 220));
+          continue;
+        }
+        if (err?.name === "AbortError") {
+          throw new Error("Kết nối máy chủ quá thời gian chờ, vui lòng thử lại.");
+        }
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      scheduleSaveSwrToStorage();
     }
-    return data.data;
+    throw lastErr || new Error("Lỗi kết nối máy chủ.");
   };
 
   if (canCache) {
@@ -268,6 +295,9 @@ async function api(method, url, body) {
       }
       return cached.data;
     }
+  }
+
+  if (isRead) {
     if (state._inflight.has(url)) return await state._inflight.get(url);
     const p = fetchFresh().finally(() => state._inflight.delete(url));
     state._inflight.set(url, p);
@@ -276,6 +306,14 @@ async function api(method, url, body) {
 
   return await fetchFresh();
 }
+
+window.debounceFn = function debounceFn(fn, waitMs = 180) {
+  let t = null;
+  return (...args) => {
+    if (t) clearTimeout(t);
+    t = setTimeout(() => { t = null; fn(...args); }, waitMs);
+  };
+};
 
 function esc(s) {
   if (s === null || s === undefined) return "";
@@ -1671,8 +1709,24 @@ async function bootApp() {
   state.session = s;
   if (s.loggedIn || s.isLoggedIn || s.role) {
     loadSwrFromStorage();
-    await refreshLookups();
-    await navigate("dashboard");
+    let warmLk = false;
+    try {
+      const rawLk = localStorage.getItem("dkt_lookups_v11");
+      if (rawLk) {
+        const parsed = JSON.parse(rawLk);
+        if (parsed?.data && Date.now() - Number(parsed.ts || 0) < 1800000) {
+          state.lookups = parsed.data;
+          warmLk = true;
+        }
+      }
+    } catch {}
+    if (warmLk) {
+      await navigate("dashboard");
+      refreshLookups().catch(() => {});
+    } else {
+      await refreshLookups();
+      await navigate("dashboard");
+    }
     prewarmCoreCache();
   } else {
     renderLogin();

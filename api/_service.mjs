@@ -373,8 +373,8 @@ export async function getLookups(db, sess = null) {
 
 export async function getDashboard(db, sess) {
   requireLoggedIn(sess);
-  const ds = await loadGisDataset(db);
-  const [lts, cts, ctDvs, khs, nvs, loaiKhs] = await Promise.all([
+  const [ds, lts, cts, ctDvs, khs, nvs, loaiKhs] = await Promise.all([
+    loadGisDataset(db),
     db.selectAll("LichTrinh", "MaLT"),
     db.selectAll("ChiTietLichTrinh"),
     db.selectAll("sys_ChiTietDVDK"),
@@ -879,6 +879,8 @@ export async function saveItinerary(db, sess, body) {
   if (items) {
     await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT });
     await db.deleteWhere("ChiTietLichTrinh", { MaLT: maLT });
+    const ctRows = [];
+    const dvRows = [];
     for (const it of items) {
       const maDD = strVal(it, "MaDDDV");
       const rawDvList = Array.isArray(it.dvDiKems)
@@ -891,7 +893,7 @@ export async function saveItinerary(db, sess, body) {
         dvMerged.set(maDv, Math.max(1, parseInt(pick(dvRow, "SoLuongDVDK") ?? 1, 10) || 1));
       }
       const totalDvQty = Array.from(dvMerged.values()).reduce((s, q) => s + q, 0);
-      await db.insert("ChiTietLichTrinh", {
+      ctRows.push({
         MaDDDV: maDD,
         MaLT: maLT,
         ThuTu: pick(it, "ThuTu") !== null && pick(it, "ThuTu") !== undefined && pick(it, "ThuTu") !== "" ? parseInt(pick(it, "ThuTu"), 10) : null,
@@ -901,7 +903,7 @@ export async function saveItinerary(db, sess, body) {
         SoLuongDVDK: totalDvQty > 0 ? totalDvQty : null,
       });
       for (const [maDv, qDv] of dvMerged.entries()) {
-        await db.insert("sys_ChiTietDVDK", {
+        dvRows.push({
           MaLT: maLT,
           MaDDDV: maDD,
           MaDVDK: maDv,
@@ -909,6 +911,8 @@ export async function saveItinerary(db, sess, body) {
         });
       }
     }
+    if (ctRows.length) await db.insertMany("ChiTietLichTrinh", ctRows);
+    if (dvRows.length) await db.insertMany("sys_ChiTietDVDK", dvRows);
   }
 
   return await getItineraryDetail(db, sess, maLT);
@@ -938,19 +942,20 @@ export async function bookService(db, sess, maLT, body) {
     else await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
   } else if (Array.isArray(body.dvDiKems) || replaceAll) {
     const arr = Array.isArray(body.dvDiKems) ? body.dvDiKems : [];
+    const allDv = await db.selectAll("DVDiKem");
+    const validDvSet = new Set(allDv.map((d) => d.MaDVDK));
     const seen = new Map();
     for (const row of arr) {
       const m = strVal(row, "MaDVDK");
       if (!m) continue;
-      if (!(await db.selectOne("DVDiKem", { MaDVDK: m }))) throw new ApiError(`Dịch vụ đi kèm [${m}] không tồn tại!`, 400);
+      if (!validDvSet.has(m)) throw new ApiError(`Dịch vụ đi kèm [${m}] không tồn tại!`, 400);
       const q = parseInt(pick(row, "SoLuongDVDK") ?? 1, 10);
       if (!(q > 0)) throw new ApiError("R15: Số lượng dịch vụ đi kèm (SoLuongDVDK) phải > 0!", 400);
       seen.set(m, q);
     }
     await db.deleteWhere("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD });
-    for (const [m, q] of seen.entries()) {
-      await db.insert("sys_ChiTietDVDK", { MaLT: maLT, MaDDDV: maDD, MaDVDK: m, SoLuongDVDK: q });
-    }
+    const dvRows = Array.from(seen.entries()).map(([m, q]) => ({ MaLT: maLT, MaDDDV: maDD, MaDVDK: m, SoLuongDVDK: q }));
+    if (dvRows.length) await db.insertMany("sys_ChiTietDVDK", dvRows);
   } else if (maDVDK) {
     if (!(await db.selectOne("DVDiKem", { MaDVDK: maDVDK }))) throw new ApiError(`Dịch vụ đi kèm [${maDVDK}] không tồn tại!`, 400);
     const rawQty = pick(body, "SoLuongDVDK");

@@ -75,7 +75,19 @@
 
   function ensureTableObserver() {
     if (window.__mobTableObserver) return;
-    const obs = new MutationObserver(() => scheduleLabelInjection());
+    const isTableMutation = (mutations) => {
+      for (const m of mutations) {
+        const t = m.target;
+        if (t && t.nodeType === 1 && (t.tagName === "TABLE" || t.tagName === "TBODY" || t.tagName === "THEAD" || t.tagName === "TR" || t.closest?.("table.data-table"))) return true;
+        for (const n of m.addedNodes || []) {
+          if (n.nodeType === 1 && (n.tagName === "TABLE" || n.tagName === "TR" || n.querySelector?.("table.data-table"))) return true;
+        }
+      }
+      return false;
+    };
+    const obs = new MutationObserver((muts) => {
+      if (isTableMutation(muts)) scheduleLabelInjection();
+    });
     const root = document.getElementById("root");
     const modalRoot = document.getElementById("modalRoot");
     if (root) obs.observe(root, { childList: true, subtree: true });

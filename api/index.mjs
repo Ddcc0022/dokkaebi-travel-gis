@@ -1,4 +1,4 @@
-import { ApiError, generateNextCode, getDb } from "./_db.mjs";
+import { ApiError, createRequestScopedDb, generateNextCode, getDb } from "./_db.mjs";
 import {
   buildGisExport,
   computePolygonCentroid,
@@ -345,7 +345,7 @@ export default async function handler(req, res) {
     res.writeHead(204, { ...res._corsHeaders, "Cache-Control": "no-store" });
     return res.end();
   }
-  const db = getDb();
+  const db = createRequestScopedDb(getDb());
   let sess = svc.parseCookieSession(req);
   const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -1211,6 +1211,26 @@ export default async function handler(req, res) {
       const speed = sp.kind === "cable" ? 18 : sp.kind === "sea" ? 22 : 28;
       const minutes = Math.max(2, Math.round((sp.km / speed) * 60));
       return sendJson(res, 200, { ok: true, data: { ...sp, minutes } });
+    }
+    if (path === "/api/gis/routes-batch" && method === "POST") {
+      const fromLat = toNum(pick(body, "fromLat"), NaN);
+      const fromLng = toNum(pick(body, "fromLng"), NaN);
+      const targets = Array.isArray(body.targets) ? body.targets.slice(0, 40) : [];
+      if (!Number.isFinite(fromLat) || !Number.isFinite(fromLng)) {
+        throw new ApiError("Thiếu tọa độ điểm xuất phát hợp lệ.", 400);
+      }
+      const results = targets.map((t) => {
+        const toLat = toNum(t?.lat, NaN);
+        const toLng = toNum(t?.lng, NaN);
+        if (!Number.isFinite(toLat) || !Number.isFinite(toLng)) {
+          return { km: 0, minutes: 2, streets: ["Tuyến đường Nha Trang"], pts: [] };
+        }
+        const sp = shortestPath(fromLat, fromLng, toLat, toLng);
+        const speed = sp.kind === "cable" ? 18 : sp.kind === "sea" ? 22 : 28;
+        const minutes = Math.max(2, Math.round((sp.km / speed) * 60));
+        return { ...sp, minutes };
+      });
+      return sendJson(res, 200, { ok: true, data: results });
     }
     if (path === "/api/gis/live-location" && method === "POST") {
       return sendJson(res, 200, { ok: true, data: await svc.upsertLiveLocation(db, sess, body) });

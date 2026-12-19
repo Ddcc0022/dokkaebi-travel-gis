@@ -886,33 +886,54 @@
       })
     });
 
+    const liveSelfOuterStyle = new ol.style.Style({
+      image: new ol.style.Circle({
+        radius: 17,
+        fill: new ol.style.Fill({ color: "rgba(16, 185, 129, 0.20)" })
+      })
+    });
+    const livePeerOuterStyle = new ol.style.Style({
+      image: new ol.style.Circle({
+        radius: 13,
+        fill: new ol.style.Fill({ color: "rgba(59, 130, 246, 0.18)" })
+      })
+    });
+    const liveAccStyle = new ol.style.Style({
+      fill: new ol.style.Fill({ color: "rgba(16, 185, 129, 0.10)" }),
+      stroke: new ol.style.Stroke({ color: "rgba(16, 185, 129, 0.55)", width: 1.5, lineDash: [5, 5] })
+    });
+    const liveStyleCache = new Map();
     const liveLayer = new ol.layer.Vector({
       source: liveSource,
       style: (feat) => {
+        if (feat.get("isAccuracy") === true) return liveAccStyle;
         const isSelf = feat.get("isSelf") === true;
-        return [
-          new ol.style.Style({
-            image: new ol.style.Circle({
-              radius: isSelf ? 16 : 13,
-              fill: new ol.style.Fill({ color: isSelf ? "rgba(16, 185, 129, 0.22)" : "rgba(59, 130, 246, 0.20)" })
+        const label = feat.get("label") || "";
+        const ck = `${isSelf ? "1" : "0"}:${label}`;
+        let pair = liveStyleCache.get(ck);
+        if (!pair) {
+          pair = [
+            isSelf ? liveSelfOuterStyle : livePeerOuterStyle,
+            new ol.style.Style({
+              image: new ol.style.Circle({
+                radius: isSelf ? 7.5 : 6.5,
+                fill: new ol.style.Fill({ color: isSelf ? "#10B981" : "#2563EB" }),
+                stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.2 })
+              }),
+              text: new ol.style.Text({
+                text: label,
+                offsetY: -16,
+                font: "700 10.5px 'Segoe UI', sans-serif",
+                fill: new ol.style.Fill({ color: "#0F2942" }),
+                backgroundFill: new ol.style.Fill({ color: "rgba(255,255,255,0.92)" }),
+                padding: [2, 5, 2, 5]
+              })
             })
-          }),
-          new ol.style.Style({
-            image: new ol.style.Circle({
-              radius: isSelf ? 7.5 : 6.5,
-              fill: new ol.style.Fill({ color: isSelf ? "#10B981" : "#2563EB" }),
-              stroke: new ol.style.Stroke({ color: "#ffffff", width: 2.2 })
-            }),
-            text: new ol.style.Text({
-              text: feat.get("label") || "",
-              offsetY: -16,
-              font: "700 10.5px 'Segoe UI', sans-serif",
-              fill: new ol.style.Fill({ color: "#0F2942" }),
-              backgroundFill: new ol.style.Fill({ color: "rgba(255,255,255,0.9)" }),
-              padding: [2, 5, 2, 5]
-            })
-          })
-        ];
+          ];
+          if (liveStyleCache.size > 60) liveStyleCache.clear();
+          liveStyleCache.set(ck, pair);
+        }
+        return pair;
       }
     });
 
@@ -1843,32 +1864,113 @@
       };
     });
 
-    // Live GPS Tracking + Real-time Smooth Marker Interpolation
+    // Native Capacitor Geolocation (Android APK) + High-Accuracy Web Fallback
+    const capGeo = (() => {
+      try {
+        if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) {
+          return window.Capacitor.Plugins?.Geolocation || null;
+        }
+      } catch {}
+      return null;
+    })();
+
     let gpsWatchId = null;
+    let gpsWatchIsCap = false;
     let livePollTimer = null;
     let gpsActive = false;
-    let lastPos = null;
+    let lastPos = null; // Real GPS fix ONLY: { lat, lng, accuracy, ts, source }
+    let lastUploadTs = 0;
+    let lastUploadCoord = null;
+    let selfMarkerFeat = null;
+    let selfAccFeat = null;
     const animMap = new Map();
 
-    const pushLiveCoord = (lat, lng, acc = 15, spd = 0) => {
-      lastPos = { lat, lng };
-      const existing = liveSource.getFeatures().find(f => f.get("isSelf"));
+    const isValidGeoFix = (la, ln) =>
+      Number.isFinite(la) && Number.isFinite(ln) &&
+      la >= -90 && la <= 90 && ln >= -180 && ln <= 180 &&
+      !(Math.abs(la) < 0.0001 && Math.abs(ln) < 0.0001);
+
+    const updateSelfMarker = (lat, lng, acc = 15, labelSuffix = "") => {
       const target3857 = ol.proj.fromLonLat([lng, lat]);
-      if (existing) {
-        existing.getGeometry().setCoordinates(target3857);
+      const baseLbl = s.hoTen || "Vị trí của bạn";
+      const lbl = labelSuffix ? `${baseLbl} (${labelSuffix})` : baseLbl;
+      if (selfMarkerFeat) {
+        selfMarkerFeat.getGeometry().setCoordinates(target3857);
+        selfMarkerFeat.set("label", lbl);
       } else {
-        const f = new ol.Feature({ geometry: new ol.geom.Point(target3857) });
-        f.setProperties({ isSelf: true, label: s.hoTen || "Vị trí của bạn" });
-        liveSource.addFeature(f);
+        selfMarkerFeat = new ol.Feature({ geometry: new ol.geom.Point(target3857) });
+        selfMarkerFeat.setProperties({ isSelf: true, label: lbl });
+        liveSource.addFeature(selfMarkerFeat);
       }
-      api("POST", "/api/gis/live-location", {
-        lat, lng, accuracy: acc, speed: spd,
-        maLT: modeSel.value === "ITINERARY" && ltSel.value.startsWith("LT:") ? ltSel.value.slice(3) : ""
-      }).catch(() => {});
+      const visRadius = Math.min(2500, Math.max(12, Number(acc) || 15));
+      // Convert ground meters to EPSG:3857 circle radius (account for latitude distortion)
+      const metersTo3857 = visRadius / Math.max(0.2, Math.cos(toRad(lat)));
+      if (selfAccFeat) {
+        selfAccFeat.getGeometry().setCenterAndRadius(target3857, metersTo3857);
+      } else {
+        selfAccFeat = new ol.Feature({ geometry: new ol.geom.Circle(target3857, metersTo3857) });
+        selfAccFeat.setProperties({ isAccuracy: true });
+        liveSource.addFeature(selfAccFeat);
+      }
+    };
+
+    const pushLiveCoord = (lat, lng, acc = 15, spd = 0, forceUpload = false) => {
+      if (!isValidGeoFix(lat, lng)) return false;
+      const safeAcc = Math.max(1, Math.round(Number(acc) || 15));
+      const now = Date.now();
+      // Reject wild low-accuracy cell-tower jumps if we already hold a fresh accurate fix
+      if (
+        lastPos &&
+        now - lastPos.ts < 25000 &&
+        lastPos.accuracy <= 60 &&
+        safeAcc > Math.max(200, lastPos.accuracy * 4)
+      ) {
+        return false;
+      }
+      lastPos = { lat, lng, accuracy: safeAcc, ts: now, isFallback: false };
+      updateSelfMarker(lat, lng, safeAcc, `±${safeAcc}m`);
+
+      const movedM = lastUploadCoord ? havKm(lastUploadCoord, [lat, lng]) * 1000 : Infinity;
+      if (forceUpload || now - lastUploadTs >= 5000 || movedM >= 8) {
+        lastUploadTs = now;
+        lastUploadCoord = [lat, lng];
+        api("POST", "/api/gis/live-location", {
+          lat, lng, accuracy: safeAcc, speed: Math.max(0, Number(spd) || 0),
+          maLT: modeSel.value === "ITINERARY" && ltSel.value.startsWith("LT:") ? ltSel.value.slice(3) : ""
+        }).catch(() => {});
+      }
+      return true;
+    };
+
+    const ensureNativeGpsPermission = async () => {
+      if (!capGeo) return { granted: true };
+      try {
+        let perm = await capGeo.checkPermissions();
+        if (perm?.location !== "granted" && perm?.coarseLocation !== "granted") {
+          perm = await capGeo.requestPermissions({ permissions: ["location"] });
+        }
+        const ok = perm?.location === "granted" || perm?.coarseLocation === "granted";
+        const fine = perm?.location === "granted";
+        return { granted: ok, fine, denied: perm?.location === "denied" };
+      } catch {
+        return { granted: true, fine: false };
+      }
+    };
+
+    const clearActiveGpsWatch = () => {
+      if (gpsWatchId === null) return;
+      const wid = gpsWatchId;
+      gpsWatchId = null;
+      if (gpsWatchIsCap && capGeo) {
+        try { capGeo.clearWatch({ id: wid }); } catch {}
+      } else if (navigator.geolocation) {
+        try { navigator.geolocation.clearWatch(wid); } catch {}
+      }
+      gpsWatchIsCap = false;
     };
 
     const pollLiveLocations = async () => {
-      if (isGuest) return;
+      if (isGuest || document.hidden) return;
       try {
         const rows = await api("GET", "/api/gis/live-locations");
         const selfId = s.isKH ? `KH:${s.maKH}` : (s.maNV ? `NV:${s.maNV}` : "");
@@ -1876,7 +1978,7 @@
         (rows || []).forEach(r => {
           if (r.MaPhien === selfId) return;
           const lat = Number(r.ViDo), lng = Number(r.KinhDo);
-          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+          if (!isValidGeoFix(lat, lng)) return;
           seen.add(r.MaPhien);
           let f = animMap.get(r.MaPhien);
           const dst = ol.proj.fromLonLat([lng, lat]);
@@ -1895,46 +1997,91 @@
       } catch {}
     };
 
+    const handleLiveFix = (pos, srcLabel) => {
+      const la = Number(pos?.coords?.latitude);
+      const ln = Number(pos?.coords?.longitude);
+      if (!isValidGeoFix(la, ln)) return;
+      const acc = Math.round(Number(pos?.coords?.accuracy) || 15);
+      const spdKmh = Math.max(0, Number(pos?.coords?.speed || 0) * 3.6);
+      const accepted = pushLiveCoord(la, ln, acc, spdKmh);
+      if (!accepted) return;
+      if (lastGuideSteps.length) {
+        evaluateLiveGeofenceAlerts({ lat: la, lng: ln, accuracy: acc, source: srcLabel });
+      }
+      if (!gpsCenteredOnce) {
+        gpsCenteredOnce = true;
+        zoomToCoords(la, ln, acc <= 80 ? 16 : 14.5);
+        const distNT = havKm([la, ln], NT_CENTER);
+        if (distNT > 25) {
+          showToast(`Đã định vị GPS thật (±${acc}m) — bạn đang cách TP. Nha Trang ~${distNT.toFixed(0)} km.`, "info");
+        } else {
+          showToast(`Đã định vị ${srcLabel} (±${acc}m).`, "ok");
+        }
+      }
+    };
+
     let gpsCenteredOnce = false;
-    document.getElementById("olBtnGps").onclick = () => {
+    document.getElementById("olBtnGps").onclick = async () => {
       gpsActive = !gpsActive;
       document.getElementById("olBtnGps").classList.toggle("btn-amber", gpsActive);
       if (!gpsActive) {
         gpsCenteredOnce = false;
-        if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
+        clearActiveGpsWatch();
         return;
       }
       gpsCenteredOnce = false;
+      clearActiveGpsWatch();
+      showToast("Đang dò tín hiệu GPS chính xác...", "info");
+
+      if (capGeo) {
+        const perm = await ensureNativeGpsPermission();
+        if (!perm.granted) {
+          gpsActive = false;
+          document.getElementById("olBtnGps").classList.remove("btn-amber");
+          showToast("Chưa cấp quyền Vị trí (GPS). Vào Cài đặt → Ứng dụng → Dokkaebi Travel → Quyền → Vị trí (chính xác).", "err");
+          return;
+        }
+        try {
+          gpsWatchIsCap = true;
+          gpsWatchId = await capGeo.watchPosition(
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+            (pos, err) => {
+              if (err) return;
+              if (pos?.coords) handleLiveFix(pos, perm.fine ? "GPS Android" : "Mạng/Wi-Fi Android");
+            }
+          );
+          // Also fetch one immediate high-accuracy fix in parallel so user doesn't wait
+          capGeo.getCurrentPosition({ enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })
+            .then((pos) => { if (pos?.coords) handleLiveFix(pos, perm.fine ? "GPS Android" : "Mạng/Wi-Fi Android"); })
+            .catch(() => {});
+          return;
+        } catch {
+          gpsWatchIsCap = false;
+          gpsWatchId = null;
+        }
+      }
+
       if (navigator.geolocation) {
         gpsWatchId = navigator.geolocation.watchPosition(
-          (pos) => {
-            const la = pos.coords.latitude;
-            const ln = pos.coords.longitude;
-            pushLiveCoord(la, ln, pos.coords.accuracy || 15, (pos.coords.speed || 0) * 3.6);
-            if (lastGuideSteps.length) {
-              evaluateLiveGeofenceAlerts({ lat: la, lng: ln, accuracy: Math.round(pos.coords.accuracy || 15), source: "GPS trực tiếp" });
-            }
+          (pos) => handleLiveFix(pos, "GPS thiết bị"),
+          (err) => {
             if (!gpsCenteredOnce) {
               gpsCenteredOnce = true;
-              zoomToCoords(la, ln, 15.2);
+              const msg = err?.code === 1
+                ? "Bạn đã chặn quyền vị trí GPS trên trình duyệt/thiết bị."
+                : "Không lấy được tín hiệu GPS lúc này. Vui lòng bật Định vị (Location) trên máy.";
+              showToast(msg, "warn");
             }
           },
-          () => {
-            pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 25, 0);
-            if (!gpsCenteredOnce) {
-              gpsCenteredOnce = true;
-              zoomToCoords(NT_CENTER[0], NT_CENTER[1], 14.5);
-            }
-          },
-          { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 }
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
         );
       } else {
-        pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 25, 0);
+        showToast("Thiết bị này không hỗ trợ định vị GPS.", "warn");
       }
     };
     if (!isGuest) {
       pollLiveLocations();
-      livePollTimer = setInterval(pollLiveLocations, 10000);
+      livePollTimer = setInterval(pollLiveLocations, 12000);
     }
 
     // ------------------------------------------------------------------------
@@ -1972,31 +2119,70 @@
       return dirs[Math.round(brng / 45) % 8];
     };
 
-    const obtainDevicePosition = (forceFresh = false) => new Promise((resolve) => {
-      if (!forceFresh && lastPos && Number.isFinite(lastPos.lat) && Number.isFinite(lastPos.lng)) {
-        resolve({ lat: lastPos.lat, lng: lastPos.lng, accuracy: 15, source: "GPS trực tiếp" });
-        return;
+    const obtainDevicePosition = async (forceFresh = false) => {
+      if (!forceFresh && lastPos && !lastPos.isFallback && Date.now() - lastPos.ts < 15000 && lastPos.accuracy <= 250) {
+        return { lat: lastPos.lat, lng: lastPos.lng, accuracy: lastPos.accuracy, isFallback: false, source: `GPS trực tiếp (±${lastPos.accuracy} m)` };
       }
-      if (!navigator.geolocation) {
-        pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 30, 0);
-        resolve({ lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: 30, source: "Tâm TP. Nha Trang (thiết bị không có GPS)" });
-        return;
+
+      const toResult = (pos, tag) => {
+        const lat = Number(pos?.coords?.latitude);
+        const lng = Number(pos?.coords?.longitude);
+        if (!isValidGeoFix(lat, lng)) return null;
+        const acc = Math.max(1, Math.round(Number(pos?.coords?.accuracy) || 15));
+        return { lat, lng, accuracy: acc, speed: Math.max(0, Number(pos?.coords?.speed || 0) * 3.6), isFallback: false, source: `${tag} (±${acc} m)` };
+      };
+
+      let best = null;
+      const keepBest = (cand) => {
+        if (!cand) return;
+        if (!best || cand.accuracy < best.accuracy) best = cand;
+      };
+
+      if (capGeo) {
+        const perm = await ensureNativeGpsPermission();
+        if (!perm.granted) {
+          showToast("Chưa cấp quyền Vị trí (GPS) trên Android. Tạm dùng tâm Nha Trang để ước tính.", "warn");
+          return { lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: null, isFallback: true, source: "Tạm dùng tâm TP. Nha Trang (chưa cấp quyền GPS)" };
+        }
+        try {
+          const p1 = await capGeo.getCurrentPosition({ enableHighAccuracy: true, timeout: 14000, maximumAge: 0 });
+          keepBest(toResult(p1, perm.fine ? "GPS vệ tinh Android" : "Mạng/Wi-Fi Android"));
+        } catch {}
+        if (!best || best.accuracy > 300) {
+          try {
+            const p2 = await capGeo.getCurrentPosition({ enableHighAccuracy: false, timeout: 6000, maximumAge: 30000 });
+            keepBest(toResult(p2, "Wi-Fi/Mạng Android"));
+          } catch {}
+        }
+        if (best) {
+          pushLiveCoord(best.lat, best.lng, best.accuracy, best.speed, true);
+          return best;
+        }
       }
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
-          const acc = Math.round(pos.coords.accuracy || 15);
-          pushLiveCoord(lat, lng, acc, (pos.coords.speed || 0) * 3.6);
-          resolve({ lat, lng, accuracy: acc, source: `GPS thiết bị (±${acc} m)` });
-        },
-        () => {
-          pushLiveCoord(NT_CENTER[0], NT_CENTER[1], 30, 0);
-          resolve({ lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: 30, source: "Tâm TP. Nha Trang (mặc định khi chưa cấp quyền GPS)" });
-        },
-        { enableHighAccuracy: true, maximumAge: 6000, timeout: 5500 }
-      );
-    });
+
+      if (navigator.geolocation) {
+        const webGet = (opts) => new Promise((res) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => res(pos),
+            () => res(null),
+            opts
+          );
+        });
+        const p1 = await webGet({ enableHighAccuracy: true, maximumAge: 0, timeout: 12000 });
+        keepBest(toResult(p1, "GPS thiết bị"));
+        if (!best || best.accuracy > 300) {
+          const p2 = await webGet({ enableHighAccuracy: false, maximumAge: 30000, timeout: 6000 });
+          keepBest(toResult(p2, "Wi-Fi/Mạng"));
+        }
+        if (best) {
+          pushLiveCoord(best.lat, best.lng, best.accuracy, best.speed, true);
+          return best;
+        }
+      }
+
+      // CRITICAL: Never overwrite lastPos or upload fake NT_CENTER to Supabase!
+      return { lat: NT_CENTER[0], lng: NT_CENTER[1], accuracy: null, isFallback: true, source: "Chưa lấy được GPS thật — tạm dùng tâm TP. Nha Trang" };
+    };
 
     const computeLegRoute = async (fromLat, fromLng, toLat, toLng) => {
       try {
@@ -2114,7 +2300,11 @@
       if (badgeEl) badgeEl.textContent = "Đang định vị...";
       const origin = await obtainDevicePosition(true);
       if (originEl) {
-        originEl.innerHTML = `<b>Vị trí hiện tại:</b> ${origin.lat.toFixed(5)}°N, ${origin.lng.toFixed(5)}°E <span style="color:#0D9488">(${esc(origin.source)})</span>`;
+        if (origin.isFallback) {
+          originEl.innerHTML = `<b>Vị trí tạm:</b> ${origin.lat.toFixed(5)}°N, ${origin.lng.toFixed(5)}°E <span style="color:#B45309;font-weight:700">(${esc(origin.source)})</span>`;
+        } else {
+          originEl.innerHTML = `<b>Vị trí hiện tại:</b> ${origin.lat.toFixed(5)}°N, ${origin.lng.toFixed(5)}°E <span style="color:#0D9488;font-weight:700">(${esc(origin.source)})</span>`;
+        }
       }
       const stops = (currentPins || []).filter(p => p.kind === "DD" || !p.kind || currentPins.length <= 20).slice(0, 20);
       if (!stops.length) {
@@ -2122,7 +2312,25 @@
         renderGuideCards(origin);
         return;
       }
-      const routes = await Promise.all(stops.map(p => computeLegRoute(origin.lat, origin.lng, p.lat, p.lng)));
+      let routes = null;
+      try {
+        const batch = await api("POST", "/api/gis/routes-batch", {
+          fromLat: origin.lat,
+          fromLng: origin.lng,
+          targets: stops.map(p => ({ lat: p.lat, lng: p.lng }))
+        });
+        if (Array.isArray(batch) && batch.length === stops.length) {
+          routes = batch.map((r, i) => ({
+            km: Number(r.km || 0),
+            minutes: Number(r.minutes || 4),
+            streets: Array.isArray(r.streets) && r.streets.length ? r.streets : ["Tuyến đường Nha Trang"],
+            pts: Array.isArray(r.pts) && r.pts.length >= 2 ? r.pts : [[origin.lat, origin.lng], [stops[i].lat, stops[i].lng]]
+          }));
+        }
+      } catch {}
+      if (!routes) {
+        routes = await Promise.all(stops.map(p => computeLegRoute(origin.lat, origin.lng, p.lat, p.lng)));
+      }
       const nowDt = new Date();
       const nowMins = nowDt.getHours() * 60 + nowDt.getMinutes();
       lastGuideSteps = stops.map((p, idx) => {
@@ -2192,7 +2400,7 @@
     };
 
     window._dktMapCleanup = () => {
-      if (gpsWatchId !== null) { try { navigator.geolocation.clearWatch(gpsWatchId); } catch {} gpsWatchId = null; }
+      clearActiveGpsWatch();
       if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
       try { map.setTarget(null); } catch {}
       state.currentMap = null;

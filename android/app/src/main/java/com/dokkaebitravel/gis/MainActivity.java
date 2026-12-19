@@ -40,10 +40,16 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            android.webkit.WebSettings ws = this.bridge.getWebView().getSettings();
+            android.webkit.WebView wv = this.bridge.getWebView();
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            android.webkit.WebSettings ws = wv.getSettings();
             ws.setSupportZoom(false);
             ws.setBuiltInZoomControls(false);
             ws.setDisplayZoomControls(false);
+            ws.setDomStorageEnabled(true);
+            ws.setDatabaseEnabled(true);
+            ws.setGeolocationEnabled(true);
+            ws.setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
         }
 
         Window window = getWindow();

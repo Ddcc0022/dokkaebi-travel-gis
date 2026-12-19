@@ -1,21 +1,21 @@
 /* ============================================================================
    DOKKAEBI TRAVEL GIS — SERVICE WORKER (NETWORK-FIRST SHELL + CACHE-FIRST TILES)
    ============================================================================ */
-const CACHE_NAME = "dokkaebi-gis-v12-3";
+const CACHE_NAME = "dokkaebi-gis-v13-0";
 const CORE_ASSETS = [
   "/",
   "/index.html",
-  "/app.css?v=123",
-  "/mobile.css?v=123",
-  "/pdf_export.js?v=123",
-  "/smart_engine.js?v=123",
-  "/app.js?v=123",
-  "/mobile.js?v=123",
-  "/chatbot_ai.js?v=123",
-  "/views_admin.js?v=123",
-  "/views_crm_cat.js?v=123",
-  "/views_itin_map_stats.js?v=123",
-  "/gis_workbench.js?v=123",
+  "/app.css?v=130",
+  "/mobile.css?v=130",
+  "/pdf_export.js?v=130",
+  "/smart_engine.js?v=130",
+  "/app.js?v=130",
+  "/mobile.js?v=130",
+  "/chatbot_ai.js?v=130",
+  "/views_admin.js?v=130",
+  "/views_crm_cat.js?v=130",
+  "/views_itin_map_stats.js?v=130",
+  "/gis_workbench.js?v=130",
   "/manifest.webmanifest?v=120",
   "/assets/ol/ol.css",
   "/assets/ol/ol.js",
@@ -130,6 +130,6 @@ self.addEventListener("fetch", (event) => {
     url.pathname === "/" ||
     /\.(html|js|css|webmanifest|png|jpg|jpeg|ico|svg)$/i.test(url.pathname)
   ) {
-    event.respondWith(networkFirstWithTimeout(req, 8000));
+    event.respondWith(networkFirstWithTimeout(req, 3000));
   }
 });

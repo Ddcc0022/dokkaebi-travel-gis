@@ -104,23 +104,47 @@ class SupabaseAdapter {
   }
 
   async req(method, pathAndQuery, body = null, extraHeaders = {}) {
-    const res = await fetch(`${this.baseUrl}/rest/v1/${pathAndQuery}`, {
-      method,
-      headers: this.headers(extraHeaders),
-      body: body !== null ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    let parsed = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = text;
+    const isIdempotent = method === "GET" || method === "HEAD";
+    const maxAttempts = isIdempotent ? 2 : 1;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+      try {
+        const res = await fetch(`${this.baseUrl}/rest/v1/${pathAndQuery}`, {
+          method,
+          headers: this.headers(extraHeaders),
+          body: body !== null ? JSON.stringify(body) : undefined,
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        const text = await res.text();
+        let parsed = null;
+        try {
+          parsed = text ? JSON.parse(text) : null;
+        } catch {
+          parsed = text;
+        }
+        if (!res.ok) {
+          if (isIdempotent && attempt < maxAttempts && (res.status === 502 || res.status === 503 || res.status === 504)) {
+            await new Promise((r) => setTimeout(r, 180));
+            continue;
+          }
+          const msg = (parsed && (parsed.message || parsed.details || parsed.hint || parsed.error)) || text || `HTTP ${res.status}`;
+          throw new ApiError(friendlyPgOrSqliteError(msg), 400);
+        }
+        return parsed;
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+        lastErr = err;
+        if (isIdempotent && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 180));
+          continue;
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
-    if (!res.ok) {
-      const msg = (parsed && (parsed.message || parsed.details || parsed.hint || parsed.error)) || text || `HTTP ${res.status}`;
-      throw new ApiError(friendlyPgOrSqliteError(msg), 400);
-    }
-    return parsed;
+    throw new ApiError(lastErr?.name === "AbortError" ? "Kết nối cơ sở dữ liệu quá thời gian chờ." : (lastErr?.message || "Lỗi kết nối Supabase."), 503);
   }
 
   async selectAll(table, orderCol = null) {
@@ -391,6 +415,72 @@ export function getDb() {
   if (cachedAdapter) return cachedAdapter;
   cachedAdapter = isSupabaseConfigured() ? new SupabaseAdapter() : new LocalSqliteAdapter();
   return cachedAdapter;
+}
+
+export function createRequestScopedDb(baseDb) {
+  const memoAll = new Map();
+  const memoWhere = new Map();
+  const clearMemo = () => {
+    memoAll.clear();
+    memoWhere.clear();
+  };
+  return {
+    kind: baseDb.kind,
+    isCloud: baseDb.isCloud,
+    invalidateCache: (tbl = null) => {
+      clearMemo();
+      return baseDb.invalidateCache(tbl);
+    },
+    req: (...args) => baseDb.req?.(...args),
+    db: (...args) => baseDb.db?.(...args),
+    ensureBackupTable: (...args) => baseDb.ensureBackupTable?.(...args),
+    selectCols: (...args) => baseDb.selectCols(...args),
+    selectAll(table, orderCol = null) {
+      const k = `${table}:${orderCol || ""}`;
+      if (memoAll.has(k)) return memoAll.get(k);
+      const p = Promise.resolve(baseDb.selectAll(table, orderCol)).catch((e) => {
+        memoAll.delete(k);
+        throw e;
+      });
+      memoAll.set(k, p);
+      return p;
+    },
+    selectWhere(table, filters = {}, orderCol = null) {
+      const k = `${table}:${orderCol || ""}:${JSON.stringify(filters)}`;
+      if (memoWhere.has(k)) return memoWhere.get(k);
+      const p = Promise.resolve(baseDb.selectWhere(table, filters, orderCol)).catch((e) => {
+        memoWhere.delete(k);
+        throw e;
+      });
+      memoWhere.set(k, p);
+      return p;
+    },
+    selectOne: (table, filters = {}) => baseDb.selectOne(table, filters),
+    async insert(table, row) {
+      clearMemo();
+      return baseDb.insert(table, row);
+    },
+    async upsert(table, row, onConflictCol) {
+      clearMemo();
+      return baseDb.upsert(table, row, onConflictCol);
+    },
+    async updateWhere(table, filters, patch) {
+      clearMemo();
+      return baseDb.updateWhere(table, filters, patch);
+    },
+    async deleteWhere(table, filters) {
+      clearMemo();
+      return baseDb.deleteWhere(table, filters);
+    },
+    async clearTable(table, notNullCol) {
+      clearMemo();
+      return baseDb.clearTable(table, notNullCol);
+    },
+    async insertMany(table, rows = []) {
+      clearMemo();
+      return baseDb.insertMany(table, rows);
+    },
+  };
 }
 
 export async function generateNextCode(db, table, col, prefix, width = 3) {
