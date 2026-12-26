@@ -1205,11 +1205,15 @@ registerView("itineraries", async (arg = null) => {
     const curPacing = document.getElementById("ltPacing")?.value || "balanced";
     const curBudget = Number(document.getElementById("ltMaxBudget")?.value || 0);
     const curVe = Math.max(1, Number(document.getElementById("addStopVe")?.value || 1));
+    const autoDayEstimate = (n, pacing = curPacing) => {
+      const maxPer = pacing === "relaxed" ? 3 : pacing === "intensive" ? 6 : 4;
+      return Math.max(1, Math.ceil(n / maxPer));
+    };
     showModal({
-      title: `Tự động chọn điểm & Phân chia lịch trình (${soNgay} ngày: ${hdr.NgayBD || "?"} → ${hdr.NgayKT || "?"})`,
+      title: `Tự động chọn điểm & Sắp xếp số ngày phù hợp`,
       bodyHtml: `
         <div style="font-size:12.5px;color:var(--text-muted);background:#F0F9FF;border:1px solid #BAE6FD;border-radius:8px;padding:8px 11px;margin-bottom:10px">
-          Hệ thống tự động chọn đủ số điểm mong muốn, ưu tiên nhóm bạn chọn, sắp xếp lộ trình ngắn nhất theo giờ mở/đóng cửa và chia đều qua <b>${soNgay} ngày</b> (tối đa ${ddCount} điểm).
+          Hệ thống tự động chọn đủ số điểm mong muốn, ưu tiên nhóm bạn chọn, rồi <b>tự tính số ngày đi phù hợp</b> theo số lượng điểm đến, thời lượng tham quan và giờ mở/đóng cửa (mỗi ngày tối đa ${curPacing === "relaxed" ? 3 : curPacing === "intensive" ? 6 : 4} điểm).
         </div>
         <div class="form-grid">
           <div class="field">
@@ -1243,8 +1247,8 @@ registerView("itineraries", async (arg = null) => {
             <input id="apBudget" type="number" min="0" step="50000" value="${curBudget}" />
           </div>
           <div class="field">
-            <label>Ngày bắt đầu / kết thúc lịch trình</label>
-            <input type="text" readonly value="${esc(hdr.NgayBD || "")} → ${esc(hdr.NgayKT || "")} (${soNgay} ngày)" />
+            <label>Ngày bắt đầu</label>
+            <input type="text" readonly value="${esc(hdr.NgayBD || new Date().toISOString().slice(0, 10))}" />
           </div>
         </div>
         <div class="field" style="margin-top:10px">
@@ -1255,19 +1259,20 @@ registerView("itineraries", async (arg = null) => {
         </div>
         <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12.5px">
           <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="apNoServices" /> Không thuê dịch vụ đi kèm</label>
-          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="apAutoOptimize" checked /> Tự sắp xếp thứ tự ngắn nhất &amp; chia đều các ngày</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="apAutoOptimize" checked /> Tự tính số ngày phù hợp &amp; sắp xếp lộ trình ngắn nhất</label>
         </div>`,
       footHtml: `<button class="btn btn-teal" id="apRunBtn">${ico("sparkles", 14)} Tự chọn &amp; Phân chia ngày</button><button class="btn btn-outline" onclick="closeModal()">Hủy</button>`
     });
     const totalEl = document.getElementById("apTotal");
     const prevEl = document.getElementById("apDistPreview");
+    const pacingEl = document.getElementById("apPacing");
     const updPreview = () => {
       const n = Math.max(1, Math.min(ddCount, parseInt(totalEl.value, 10) || defaultTotal));
-      const base = Math.floor(n / soNgay);
-      const rem = n % soNgay;
-      prevEl.textContent = `Phân bổ tự động: ${n} điểm / ${soNgay} ngày` + (rem ? ` (${rem} ngày ${base + 1} điểm, ${soNgay - rem} ngày ${base} điểm)` : ` (${base} điểm/ngày)`);
+      const estDays = autoDayEstimate(n, pacingEl?.value || curPacing);
+      prevEl.textContent = `Dự kiến tự sắp xếp: ${n} điểm → khoảng ${estDays} ngày (tự tính theo thời lượng tham quan & giờ đóng cửa)`;
     };
     totalEl.oninput = updPreview;
+    if (pacingEl) pacingEl.onchange = updPreview;
     updPreview();
     document.getElementById("apRunBtn").onclick = async () => {
       const tongSoDiem = Math.max(1, Math.min(ddCount, parseInt(totalEl.value, 10) || defaultTotal));
@@ -1283,8 +1288,9 @@ registerView("itineraries", async (arg = null) => {
         const res = await api("POST", "/api/itineraries/preview/auto-pick", {
           itinerary: collectHeader(),
           stops: draftStops,
+          autoDays: autoOpt,
           tongSoDiem,
-          soDiemNgay: Math.max(1, Math.ceil(tongSoDiem / soNgay)),
+          soDiemNgay: Math.max(1, Math.ceil(tongSoDiem / Math.max(1, soNgay))),
           soLuongVe,
           transportMode,
           pacing,
@@ -1295,6 +1301,9 @@ registerView("itineraries", async (arg = null) => {
           preferMealsInWindow: true,
           weatherByDate: latestWeatherData?.days || null
         });
+        if (res.NgayKT && autoOpt) {
+          document.getElementById("ltKT").value = res.NgayKT;
+        }
         draftStops = (res.stops || draftStops).map(sanitizeStopV9);
         draftQuangDuong = Number(res.quangDuong ?? draftQuangDuong);
         draftShapeLT = res.shapeLT ?? draftShapeLT;
@@ -1303,7 +1312,8 @@ registerView("itineraries", async (arg = null) => {
         renderDraftTables();
         const dist = res.dayDistribution || {};
         const distTxt = Object.entries(dist).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${fmtDateVn(k)}: ${v} điểm`).join(" • ");
-        showToast((res.message || `Đã tự chọn ${draftStops.length} điểm và phân chia cho ${soNgay} ngày.`) + (distTxt ? ` (${distTxt})` : ""), "ok");
+        const finalDays = res.SoNgay || res.soNgay || calcSoNgay(document.getElementById("ltBD")?.value, document.getElementById("ltKT")?.value);
+        showToast((res.message || `Đã tự chọn ${draftStops.length} điểm và sắp xếp ${finalDays} ngày.`) + (distTxt ? ` (${distTxt})` : ""), "ok");
       } catch (e) { showToast(e.message, "err"); }
     };
   };

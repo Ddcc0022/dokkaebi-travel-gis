@@ -71,6 +71,7 @@
 
     // 1. Dates & duration ("2 ngay 1 dem", "3n2d", "cuoi tuan", "tu 20/12 den 22/12", "nua ngay", "buoi chieu")
     let days = 2;
+    let hasExplicitDays = false;
     let timeOfDay = "all"; // "all" | "morning" | "afternoon" | "evening"
     let startD = new Date(tomorrow.getTime());
     const mDateRange = norm.match(/(?:tu\s*)?(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\s*(?:den|toi|-)\s*(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?/);
@@ -82,21 +83,27 @@
       if (!Number.isNaN(sd.getTime()) && !Number.isNaN(ed.getTime()) && ed >= sd) {
         startD = sd;
         days = Math.max(1, Math.min(7, Math.round((ed - sd) / 86400000) + 1));
+        hasExplicitDays = true;
       }
     } else if (mDays) {
       days = Math.max(1, Math.min(7, parseInt(mDays[1], 10) || 2));
+      hasExplicitDays = true;
     } else if (/\bnua ngay\b|\b1 buoi\b/.test(norm)) {
       days = 1;
+      hasExplicitDays = true;
     } else if (/\bcuoi tuan\b/.test(norm)) {
       days = 2;
+      hasExplicitDays = true;
       const dow = tomorrow.getDay();
       const deltaSat = (6 - dow + 7) % 7;
       startD = new Date(tomorrow.getTime() + deltaSat * 86400000);
     } else if (/\bhom nay\b/.test(norm)) {
       startD = new Date();
       days = 1;
+      hasExplicitDays = true;
     } else if (/\bngay mai\b/.test(norm)) {
       days = 1;
+      hasExplicitDays = true;
     }
 
     if (/\bbuoi sang\b|\bsang som\b/.test(norm)) timeOfDay = "morning";
@@ -175,7 +182,7 @@
       : (pacing === "relaxed" ? 2 : pacing === "intensive" ? 4 : 3);
     let tongSoDiem = 0;
     const mPerDay = norm.match(/(\d+)\s*(?:diem|cho|noi|dia diem|diem den|lich trinh)\s*(?:moi ngay|tren ngay|\/\s*ngay|1 ngay|mot ngay)/);
-    const mTotal = norm.match(/(?:tong\s*(?:cong\s*)?|co\s*|them\s*|chon\s*|lay\s*|can\s*)?(\d{1,2})\s*(?:diem den dich vu|diem tham quan|diem du lich|diem dich vu|diem den|diem|cho|noi|lich trinh|chang|dia diem|dddv)(?![\w]|\s*(?:ngay|nguoi|ve|gio|trieu|tr|k|nghin|phut|dem))/);
+    const mTotal = norm.match(/(?:tong\s*(?:cong\s*)?|co\s*|them\s*|chon\s*|lay\s*|can\s*)?(\d{1,2})\s*(?:diem den dich vu|diem tham quan|diem du lich|diem dich vu|diem den|diem|cho|noi|lich trinh|chang|dia diem|dddv)(?![\w]|\s*(?:ngay|nguoi|ve|gio|trieu|tr|k|nghin|phut|dem)\b)/);
     if (mPerDay) {
       const v = parseInt(mPerDay[1], 10);
       if (v >= 1 && v <= 12) {
@@ -301,6 +308,7 @@
     return {
       rawPrompt,
       days,
+      hasExplicitDays,
       timeOfDay,
       people,
       persona,
@@ -397,14 +405,43 @@
     let totalKm = 0;
     const pts = ["109.1943 12.2451"];
     const startClockMin = parsed.timeOfDay === "afternoon" ? 810 : parsed.timeOfDay === "evening" ? 1050 : 480;
+    // Offline parity: when user did not specify number of days, estimate days from stop count & visit durations
+    let offlineDays = parsed.days || 2;
+    if (!parsed.hasExplicitDays && rem.length) {
+      offlineDays = 0;
+      const tmp = [...rem];
+      let startD = new Date(`${parsed.NgayBD}T00:00:00Z`);
+      while (tmp.length && offlineDays < 27) {
+        offlineDays++;
+        let clock = startClockMin;
+        let curL = { ViDo: 12.2451, KinhDo: 109.1943 };
+        let placed = 0;
+        while (placed < 4 && tmp.length) {
+          tmp.sort((x, y) => hKm(curL, x) - hKm(curL, y));
+          const dd = tmp[0];
+          const km = hKm(curL, dd) * 1.2;
+          const arr = Math.max(clock + Math.round((km / spd) * 60), startClockMin);
+          const tl = Number(dd.ThoiLuongThamQuan || 60);
+          if (arr + tl > 1320 && placed > 0 && offlineDays > 1) break;
+          tmp.shift();
+          clock = arr + tl + 10;
+          curL = dd;
+          placed++;
+        }
+      }
+      offlineDays = Math.max(1, offlineDays);
+      parsed.days = offlineDays;
+      const endOff = new Date(startD.getTime() + (offlineDays - 1) * 86400000);
+      parsed.NgayKT = endOff.toISOString().slice(0, 10);
+    }
 
-    for (let d = 0; d < parsed.days && rem.length; d++) {
+    for (let d = 0; d < offlineDays && rem.length; d++) {
       let clock = startClockMin;
       const dateObj = new Date(`${parsed.NgayBD}T00:00:00Z`);
       dateObj.setUTCDate(dateObj.getUTCDate() + d);
       const dayIso = dateObj.toISOString().slice(0, 10);
       cur = { ViDo: 12.2451, KinhDo: 109.1943 };
-      const remainDays = parsed.days - d;
+      const remainDays = offlineDays - d;
       const dayQuota = Math.ceil(rem.length / remainDays);
       for (let k = 0; k < dayQuota && rem.length; k++) {
         rem.sort((x, y) => hKm(cur, x) - hKm(cur, y));
@@ -453,7 +490,11 @@
       QuangDuong: Math.round(totalKm * 100) / 100,
       ShapeLT: `LINESTRING(${pts.join(", ")})`,
       stops: items,
-      message: `AI đã thiết kế nháp lịch trình ${parsed.days} ngày cho ${parsed.people} người (${items.length} điểm đến, phân bổ ${parsed.days} ngày).`
+      NgayBD: parsed.NgayBD,
+      NgayKT: parsed.NgayKT,
+      SoNgay: offlineDays,
+      soNgay: offlineDays,
+      message: `AI đã thiết kế nháp lịch trình ${offlineDays} ngày cho ${parsed.people} người (${items.length} điểm đến, phân bổ ${offlineDays} ngày).`
     };
   }
 
@@ -510,7 +551,7 @@
         parsed.tongSoDiem = Math.min(27, Math.max(1, parseInt(gem.tongSoDiem, 10)));
         parsed.soDiemNgay = Math.max(1, Math.ceil(parsed.tongSoDiem / parsed.days));
       }
-      if (Number(gem.days) > 0 && !/\b\d+\s*(?:ngay|n\b|hom)\b|cuoi tuan|hom nay|ngay mai/.test(normVnText(rawPrompt))) {
+      if (Number(gem.days) > 0 && !parsed.hasExplicitDays && !/\b\d+\s*(?:ngay|n\b|hom)\b|cuoi tuan|hom nay|ngay mai/.test(normVnText(rawPrompt))) {
         parsed.days = Math.max(1, Math.min(7, parseInt(gem.days, 10)));
         const ed = new Date(new Date(`${parsed.NgayBD}T00:00:00Z`).getTime() + (parsed.days - 1) * 86400000);
         parsed.NgayKT = ed.toISOString().slice(0, 10);
@@ -534,9 +575,11 @@
 
     let resData = null;
     try {
+      const autoDays = !parsed.hasExplicitDays;
       resData = await api("POST", "/api/itineraries/preview/auto-pick", {
         NgayBD: parsed.NgayBD,
         NgayKT: parsed.NgayKT,
+        autoDays,
         tongSoDiem: parsed.tongSoDiem || Math.min(27, Math.max(1, (parsed.soDiemNgay || 3) * (parsed.days || 1))),
         soDiemNgay: parsed.soDiemNgay,
         soLuongVe: parsed.people,
@@ -558,6 +601,12 @@
         weatherByDate: wData?.days || null,
         stops: []
       });
+      if (resData && (resData.SoNgay || resData.soNgay)) {
+        parsed.days = Number(resData.SoNgay || resData.soNgay);
+        if (resData.NgayKT) parsed.NgayKT = String(resData.NgayKT).slice(0, 10);
+        if (parsed.tongSoDiem > 0) parsed.soDiemNgay = Math.max(1, Math.ceil(parsed.tongSoDiem / parsed.days));
+        else parsed.soDiemNgay = Math.max(1, Math.ceil((resData.stops || resData.items || []).length / parsed.days));
+      }
     } catch {
       resData = clientOfflineAutoPickAndOptimize(parsed, lookups);
     }
@@ -571,8 +620,8 @@
         MaLT: "",
         MaKH: maKH,
         MaNV: s.maNV || "",
-        NgayBD: parsed.NgayBD,
-        NgayKT: parsed.NgayKT
+        NgayBD: resData.NgayBD || parsed.NgayBD,
+        NgayKT: resData.NgayKT || parsed.NgayKT
       },
       stops: resData.stops || resData.items || [],
       quangDuong: Number(resData.QuangDuong ?? resData.quangDuong ?? 0),

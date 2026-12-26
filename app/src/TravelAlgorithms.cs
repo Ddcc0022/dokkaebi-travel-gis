@@ -1251,6 +1251,69 @@ namespace DokkaebiApp
             return added;
         }
 
+        public static int EstimateAutoDays(List<Dictionary<string, object>> stops, string transportMode = "car", string pacing = "balanced")
+        {
+            int total = stops != null ? stops.Count : 0;
+            if (total == 0) return 1;
+            double speed = transportMode == "walk" ? 5.2 : transportMode == "taxi" ? 34.0 : transportMode == "motorbike" ? 32.0 : 28.0;
+            int bufferMin = pacing == "relaxed" ? 20 : pacing == "intensive" ? 4 : 10;
+            int dayStartMin = 480;
+            const int dayEndMin = 1320;
+            int maxStopsPerDay = pacing == "relaxed" ? 3 : pacing == "intensive" ? 6 : 4;
+            int maxActiveMinPerDay = pacing == "relaxed" ? 360 : pacing == "intensive" ? 600 : 480;
+            var remaining = new List<Dictionary<string, object>>(stops);
+            int days = 0;
+            while (remaining.Count > 0 && days < total + 2)
+            {
+                days++;
+                int clock = dayStartMin;
+                double curLat = StartLat, curLng = StartLng;
+                int placed = 0, activeMin = 0;
+                bool progress = true;
+                while (progress && remaining.Count > 0 && placed < maxStopsPerDay)
+                {
+                    progress = false;
+                    int bestIdx = -1;
+                    double bestScore = double.MaxValue;
+                    for (int i = 0; i < remaining.Count; i++)
+                    {
+                        var r = remaining[i];
+                        double lat = Dbl(r.ContainsKey("ViDo") ? r["ViDo"] : StartLat, StartLat);
+                        double lng = Dbl(r.ContainsKey("KinhDo") ? r["KinhDo"] : StartLng, StartLng);
+                        int mo = ToPhut(r.ContainsKey("GioMo") ? r["GioMo"] : null); if (mo <= 0) mo = 360;
+                        int dong = ToPhut(r.ContainsKey("GioDong") ? r["GioDong"] : null); if (dong <= mo) dong = 1439;
+                        int tl = Math.Max(15, IntVal(r.ContainsKey("ThoiLuongThamQuan") ? r["ThoiLuongThamQuan"] : 60, 60));
+                        double dist = KcDuong(curLat, curLng, lat, lng);
+                        int travelMin = Math.Max(4, (int)Math.Round((dist / speed) * 60.0));
+                        int arr = Math.Max(mo, clock + (placed == 0 ? travelMin : bufferMin + travelMin));
+                        int dep = arr + tl;
+                        if (dep <= dong && dep <= dayEndMin && activeMin + tl <= maxActiveMinPerDay)
+                        {
+                            double score = dist * 1.4 + Math.Max(0, arr - (clock + travelMin)) * 0.6 + Math.Max(0, dong - dep) * 0.05;
+                            if (score < bestScore) { bestScore = score; bestIdx = i; }
+                        }
+                    }
+                    if (bestIdx >= 0)
+                    {
+                        var chosen = remaining[bestIdx];
+                        remaining.RemoveAt(bestIdx);
+                        double lat = Dbl(chosen.ContainsKey("ViDo") ? chosen["ViDo"] : StartLat, StartLat);
+                        double lng = Dbl(chosen.ContainsKey("KinhDo") ? chosen["KinhDo"] : StartLng, StartLng);
+                        int mo = ToPhut(chosen.ContainsKey("GioMo") ? chosen["GioMo"] : null); if (mo <= 0) mo = 360;
+                        int tl = Math.Max(15, IntVal(chosen.ContainsKey("ThoiLuongThamQuan") ? chosen["ThoiLuongThamQuan"] : 60, 60));
+                        double dist = KcDuong(curLat, curLng, lat, lng);
+                        int travelMin = Math.Max(4, (int)Math.Round((dist / speed) * 60.0));
+                        int arr = Math.Max(mo, clock + (placed == 0 ? travelMin : bufferMin + travelMin));
+                        clock = arr + tl;
+                        curLat = lat; curLng = lng;
+                        placed++; activeMin += tl; progress = true;
+                    }
+                }
+                if (placed == 0) remaining.RemoveAt(0);
+            }
+            return Math.Max(1, Math.Min(27, days));
+        }
+
         public static string PreviewOptimize(SqliteDb db, Dictionary<string, object> draft,
                                              List<Dictionary<string, object>> stops,
                                              out double tongKm, out string shapeLT,

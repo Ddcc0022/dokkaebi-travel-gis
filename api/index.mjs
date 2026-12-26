@@ -760,6 +760,7 @@ export default async function handler(req, res) {
       if (path.endsWith("/auto-pick")) {
         resData = autoPickSmartStops(header, rawItems, ddMap, dvMap, ds.destinations, {
           ...optOpts,
+          autoDays: body.autoDays === undefined ? true : Boolean(body.autoDays),
           tongSoDiem: pick(body, "tongSoDiem", "totalStops"),
           soDiemNgay: pick(body, "soDiemNgay", "limit") ?? 3,
           soLuongVe: pick(body, "soLuongVe", "SoLuongVeDDDV") ?? 1,

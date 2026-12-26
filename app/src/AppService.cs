@@ -3244,6 +3244,24 @@ namespace DokkaebiApp
 
             int added = TravelAlgorithms.PreviewAutoPick(_db, draft, stops, perDay, tongSoDiem, maLoaiUuTien);
             stops = TravelAlgorithms.EnrichDraftStops(_db, stops);
+            bool autoDays = true;
+            if (body.ContainsKey("autoDays") && body["autoDays"] != null)
+            {
+                string sAuto = Convert.ToString(body["autoDays"]).Trim().ToLowerInvariant();
+                autoDays = !(sAuto == "false" || sAuto == "0" || sAuto == "no");
+            }
+            int autoDayCount = 0;
+            if (autoDays && stops.Count > 0)
+            {
+                string modeT = S(body, "transportMode");
+                if (string.IsNullOrEmpty(modeT)) modeT = "car";
+                string paceT = S(body, "pacing");
+                if (string.IsNullOrEmpty(paceT)) paceT = "balanced";
+                autoDayCount = TravelAlgorithms.EstimateAutoDays(stops, modeT, paceT);
+                DateTime bdAuto = TravelAlgorithms.ParseDate(draft.ContainsKey("NgayBD") ? draft["NgayBD"] : null, DateTime.Today);
+                draft["NgayKT"] = TravelAlgorithms.FmtDateIso(bdAuto.AddDays(autoDayCount - 1));
+                stops = TravelAlgorithms.EnrichDraftStops(_db, stops);
+            }
             double tongKm = 0; string shapeLT = null;
             if (stops.Count > 0)
                 TravelAlgorithms.PreviewOptimize(_db, draft, stops, out tongKm, out shapeLT);
@@ -3255,11 +3273,15 @@ namespace DokkaebiApp
             int visitMins = TravelAlgorithms.ComputeDraftVisitMinutes(stops);
             DateTime bdDt = TravelAlgorithms.ParseDate(draft.ContainsKey("NgayBD") ? draft["NgayBD"] : null, DateTime.Today);
             DateTime ktDt = TravelAlgorithms.ParseDate(draft.ContainsKey("NgayKT") ? draft["NgayKT"] : null, bdDt);
-            int soNgay = Math.Max(1, (ktDt - bdDt).Days + 1);
+            int soNgay = autoDayCount > 0 ? autoDayCount : Math.Max(1, (ktDt - bdDt).Days + 1);
 
             return new Dictionary<string, object>
             {
                 { "added", added },
+                { "NgayBD", TravelAlgorithms.FmtDateIso(bdDt) },
+                { "NgayKT", TravelAlgorithms.FmtDateIso(ktDt) },
+                { "SoNgay", soNgay },
+                { "soNgay", soNgay },
                 { "items", stops },
                 { "stops", stops },
                 { "QuangDuong", tongKm },

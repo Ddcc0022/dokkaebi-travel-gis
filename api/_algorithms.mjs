@@ -364,6 +364,73 @@ export function diffDaysInclusive(ngayBd, ngayKt) {
   return Math.max(1, Math.round((b - a) / 86400000) + 1);
 }
 
+export function estimateAutoDays(selectedStops, destById, opts = {}) {
+  const list = (selectedStops || []).filter((s) => destById && destById[s.MaDDDV]);
+  if (!list.length) return 1;
+  const pacing = opts.pacing || "balanced";
+  const speed = getEffectiveSpeed(TRANSPORT_SPEEDS[opts.transportMode] || opts.speedKmh || 28);
+  const bufferMin = toNum(PACING_BUFFERS[pacing] ?? opts.bufferMin, 10);
+  const startLat = 12.2451;
+  const startLng = 109.1943;
+  const dayStartMin = getDayStartMin(opts);
+  const dayEndMin = 1320; // 22:00
+  const maxStopsPerDay = pacing === "relaxed" ? 3 : pacing === "intensive" ? 6 : 4;
+  const maxActiveMinPerDay = pacing === "relaxed" ? 360 : pacing === "intensive" ? 600 : 480;
+  const remaining = [...list];
+  let days = 0;
+  while (remaining.length && days < list.length + 2) {
+    days++;
+    let clock = dayStartMin;
+    let curLat = startLat;
+    let curLng = startLng;
+    let placed = 0;
+    let activeMin = 0;
+    let progress = true;
+    while (progress && remaining.length && placed < maxStopsPerDay) {
+      progress = false;
+      let bestIdx = -1;
+      let bestScore = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const dd = destById[remaining[i].MaDDDV];
+        const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
+        const travelMin = Math.max(4, Math.round((dist / speed) * 60));
+        const mo = timeToMin(dd.GioMo, 360);
+        let dong = timeToMin(dd.GioDong, 1320);
+        if (dong <= mo) dong = 1439;
+        const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+        const arr = Math.max(mo, clock + (placed === 0 ? travelMin : bufferMin + travelMin));
+        const dep = arr + tl;
+        if (dep <= dong && dep <= dayEndMin && activeMin + tl <= maxActiveMinPerDay) {
+          const score = dist * 1.4 + Math.max(0, arr - (clock + travelMin)) * 0.6 + Math.max(0, dong - dep) * 0.05;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        }
+      }
+      if (bestIdx >= 0) {
+        const st = remaining.splice(bestIdx, 1)[0];
+        const dd = destById[st.MaDDDV];
+        const dist = kcDuong(curLat, curLng, dd.ViDo, dd.KinhDo);
+        const travelMin = Math.max(4, Math.round((dist / speed) * 60));
+        const mo = timeToMin(dd.GioMo, 360);
+        const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+        const arr = Math.max(mo, clock + (placed === 0 ? travelMin : bufferMin + travelMin));
+        clock = arr + tl;
+        curLat = dd.ViDo;
+        curLng = dd.KinhDo;
+        placed++;
+        activeMin += tl;
+        progress = true;
+      }
+    }
+    if (placed === 0) {
+      remaining.shift();
+    }
+  }
+  return Math.max(1, Math.min(27, days));
+}
+
 export const TRANSPORT_SPEEDS = { car: 28, motorbike: 32, taxi: 34, walk: 5.2 };
 export const PACING_BUFFERS = { relaxed: 20, balanced: 10, intensive: 4 };
 
@@ -1162,8 +1229,20 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
     }
   }
 
-  const res = optimizeDraftItinerary(header, combined, destById, partnerById, opts);
+  let effectiveHeader = { ...header };
+  let autoComputedDays = null;
+  if (opts.autoDays && combined.length) {
+    autoComputedDays = estimateAutoDays(combined, destById, opts);
+    effectiveHeader.NgayKT = addDaysIso(effectiveHeader.NgayBD, autoComputedDays - 1);
+  }
+  const res = optimizeDraftItinerary(effectiveHeader, combined, destById, partnerById, opts);
+  const finalDays = autoComputedDays || diffDaysInclusive(effectiveHeader.NgayBD, effectiveHeader.NgayKT);
   res.added = extra.length;
+  res.NgayBD = effectiveHeader.NgayBD;
+  res.NgayKT = effectiveHeader.NgayKT;
+  res.SoNgay = finalDays;
+  res.soNgay = finalDays;
+  res.autoDays = Boolean(opts.autoDays);
   const dayMap = {};
   for (const it of (res.items || [])) {
     const dKey = it.NgayThamQuan || "unscheduled";
@@ -1172,9 +1251,9 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
   res.dayDistribution = dayMap;
   const daySummary = Object.entries(dayMap).sort(([a],[b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v} điểm`).join(" • ");
   if (extra.length > 0) {
-    res.message = `Đã gợi ý thêm ${extra.length} điểm đến (tổng ${combined.length} điểm, phân bổ cho ${nDays} ngày${daySummary ? `: ${daySummary}` : ""}). ${res.message}`;
+    res.message = `Đã gợi ý thêm ${extra.length} điểm đến (tổng ${combined.length} điểm, phân bổ cho ${finalDays} ngày${daySummary ? `: ${daySummary}` : ""}). ${res.message}`;
   } else if (combined.length > 0) {
-    res.message = `Lịch trình đã có đủ ${combined.length} điểm đến và đã phân bổ cho ${nDays} ngày${daySummary ? ` (${daySummary})` : ""}. ${res.message}`;
+    res.message = `Lịch trình đã có đủ ${combined.length} điểm đến và đã phân bổ cho ${finalDays} ngày${daySummary ? ` (${daySummary})` : ""}. ${res.message}`;
   }
   return res;
 }
