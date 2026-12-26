@@ -159,7 +159,7 @@
       }
     }
 
-    // 4. Transport mode & Pacing
+    // 4. Transport mode, Pacing & Explicit total/day stop counts ("10 điểm", "10 lịch trình", "5 điểm/ngày")
     let transportMode = persona === "solo" ? "motorbike" : "car";
     if (/\bxe may\b|\bmo to\b|\btay ga\b|\bphuot\b/.test(norm)) transportMode = "motorbike";
     else if (/\btaxi\b|\bgrab\b|\bxe om\b/.test(norm)) transportMode = "taxi";
@@ -169,9 +169,26 @@
     if (/\bthu gian\b|\bthong tha\b|\bnghi duong\b|\bcham\b|\bnhe nhang\b|\bchua lanh\b/.test(norm)) pacing = "relaxed";
     else if (/\bnhieu\b|\bday\b|\bkham pha\b|\bhet\b|\bnhanh\b|\bcheckin het\b/.test(norm)) pacing = "intensive";
 
+    // Parse explicit per-day count first ("5 điểm mỗi ngày", "4 điểm/ngày", "3 điểm 1 ngày")
     let soDiemNgay = /\bnua ngay\b|\b1 buoi\b/.test(norm) || timeOfDay === "evening"
       ? 2
       : (pacing === "relaxed" ? 2 : pacing === "intensive" ? 4 : 3);
+    let tongSoDiem = 0;
+    const mPerDay = norm.match(/(\d+)\s*(?:diem|cho|noi|dia diem|diem den|lich trinh)\s*(?:moi ngay|tren ngay|\/\s*ngay|1 ngay|mot ngay)/);
+    const mTotal = norm.match(/(?:tong\s*(?:cong\s*)?|co\s*|them\s*|chon\s*|lay\s*|can\s*)?(\d{1,2})\s*(?:diem den dich vu|diem tham quan|diem du lich|diem dich vu|diem den|diem|cho|noi|lich trinh|chang|dia diem|dddv)(?![\w]|\s*(?:ngay|nguoi|ve|gio|trieu|tr|k|nghin|phut|dem))/);
+    if (mPerDay) {
+      const v = parseInt(mPerDay[1], 10);
+      if (v >= 1 && v <= 12) {
+        soDiemNgay = v;
+        tongSoDiem = Math.min(27, v * days);
+      }
+    } else if (mTotal) {
+      const tv = parseInt(mTotal[1], 10);
+      if (tv >= 1 && tv <= 27) {
+        tongSoDiem = tv;
+        soDiemNgay = Math.max(1, Math.ceil(tv / days));
+      }
+    }
 
     // 5. Positive desires, Negative exclusions, Specific places & Companion Services
     const types = lookups.loaiDDDV || [];
@@ -293,6 +310,7 @@
       transportMode,
       pacing,
       soDiemNgay,
+      tongSoDiem,
       categories: matchedCats,
       excludedCategories: excludedCats,
       pinnedIds,
@@ -318,7 +336,7 @@
     const exclIds = new Set(parsed.excludedIds || []);
     const pinned = (parsed.pinnedIds || []).map((id) => ddMap.get(id)).filter((d) => d && !exclIds.has(d.MaDDDV));
     const cats = parsed.categories?.length ? new Set(parsed.categories.filter((c) => !exclCats.has(c))) : null;
-    const desired = Math.min(dds.length, Math.max(2, parsed.soDiemNgay * parsed.days));
+    const desired = Math.min(dds.length, Math.max(1, parsed.tongSoDiem > 0 ? parsed.tongSoDiem : (parsed.soDiemNgay * parsed.days)));
     const speedMap = { car: 28, motorbike: 32, taxi: 34, walk: 5.2 };
     const spd = speedMap[parsed.transportMode] || 28;
     const picked = [];
@@ -339,17 +357,20 @@
 
     const eligible = dds.filter((d) => !used.has(d.MaDDDV) && !exclIds.has(d.MaDDDV) && !exclCats.has(d.MaLoaiDDDV));
     const primary = cats ? eligible.filter((d) => cats.has(d.MaLoaiDDDV)) : eligible;
-    const remPool = primary.length >= Math.min(desired, 2) ? [...primary] : [...primary, ...eligible.filter((d) => !cats || !cats.has(d.MaLoaiDDDV))];
+    // Prioritize matched categories first, but always allow all eligible destinations so total desired is reached
+    const remPool = cats ? [...primary, ...eligible.filter((d) => !cats.has(d.MaLoaiDDDV))] : [...eligible];
 
     while (picked.length < desired && remPool.length) {
       let bestI = -1;
       let bestScore = -Infinity;
+      const stillHaveMatched = cats && remPool.some((d) => cats.has(d.MaLoaiDDDV));
       for (let i = 0; i < remPool.length; i++) {
         const d = remPool[i];
+        if (stillHaveMatched && cats && !cats.has(d.MaLoaiDDDV)) continue;
         const cost = Number(d.GiaVe || 0) * parsed.people;
         if (parsed.maxBudget > 0 && spend + cost > parsed.maxBudget && picked.length >= 2) continue;
         const cc = catCount.get(d.MaLoaiDDDV || "") || 0;
-        const sc = (cats?.has(d.MaLoaiDDDV) && cc === 0 ? 6 : 0) + (cats?.has(d.MaLoaiDDDV) ? 3 : 1) / (1 + cc) + cosineSim(parsed.preferenceText, `${d.TenDDDV} ${d.TenLoaiDDDV}`);
+        const sc = (cats?.has(d.MaLoaiDDDV) ? 8 : 0) + (cats?.has(d.MaLoaiDDDV) && cc === 0 ? 6 : 0) + (cats?.has(d.MaLoaiDDDV) ? 3 : 1) / (1 + cc) + cosineSim(parsed.preferenceText, `${d.TenDDDV} ${d.TenLoaiDDDV}`);
         if (sc > bestScore) { bestScore = sc; bestI = i; }
       }
       if (bestI < 0) break;
@@ -383,7 +404,9 @@
       dateObj.setUTCDate(dateObj.getUTCDate() + d);
       const dayIso = dateObj.toISOString().slice(0, 10);
       cur = { ViDo: 12.2451, KinhDo: 109.1943 };
-      for (let k = 0; k < perDay && rem.length; k++) {
+      const remainDays = parsed.days - d;
+      const dayQuota = Math.ceil(rem.length / remainDays);
+      for (let k = 0; k < dayQuota && rem.length; k++) {
         rem.sort((x, y) => hKm(cur, x) - hKm(cur, y));
         const dd = rem.shift();
         const km = hKm(cur, dd) * 1.2;
@@ -430,7 +453,7 @@
       QuangDuong: Math.round(totalKm * 100) / 100,
       ShapeLT: `LINESTRING(${pts.join(", ")})`,
       stops: items,
-      message: `AI đã thiết kế nháp lịch trình ${parsed.days} ngày cho ${parsed.people} người (${items.length} điểm đến).`
+      message: `AI đã thiết kế nháp lịch trình ${parsed.days} ngày cho ${parsed.people} người (${items.length} điểm đến, phân bổ ${parsed.days} ngày).`
     };
   }
 
@@ -483,6 +506,16 @@
       if (gem.noServices) parsed.noServices = true;
       if (!parsed.maxBudget && Number(gem.maxBudget) > 0) parsed.maxBudget = Number(gem.maxBudget);
       if (!parsed.minBudget && Number(gem.minBudget) > 0) parsed.minBudget = Number(gem.minBudget);
+      if (parsed.tongSoDiem <= 0 && Number(gem.tongSoDiem) > 0) {
+        parsed.tongSoDiem = Math.min(27, Math.max(1, parseInt(gem.tongSoDiem, 10)));
+        parsed.soDiemNgay = Math.max(1, Math.ceil(parsed.tongSoDiem / parsed.days));
+      }
+      if (Number(gem.days) > 0 && !/\b\d+\s*(?:ngay|n\b|hom)\b|cuoi tuan|hom nay|ngay mai/.test(normVnText(rawPrompt))) {
+        parsed.days = Math.max(1, Math.min(7, parseInt(gem.days, 10)));
+        const ed = new Date(new Date(`${parsed.NgayBD}T00:00:00Z`).getTime() + (parsed.days - 1) * 86400000);
+        parsed.NgayKT = ed.toISOString().slice(0, 10);
+        if (parsed.tongSoDiem > 0) parsed.soDiemNgay = Math.max(1, Math.ceil(parsed.tongSoDiem / parsed.days));
+      }
       if (gem.transportMode && ["car", "motorbike", "taxi", "walk"].includes(gem.transportMode) && !/\b(o to|xe may|taxi|di bo)\b/.test(normVnText(rawPrompt))) {
         parsed.transportMode = gem.transportMode;
       }
@@ -504,6 +537,7 @@
       resData = await api("POST", "/api/itineraries/preview/auto-pick", {
         NgayBD: parsed.NgayBD,
         NgayKT: parsed.NgayKT,
+        tongSoDiem: parsed.tongSoDiem || Math.min(27, Math.max(1, (parsed.soDiemNgay || 3) * (parsed.days || 1))),
         soDiemNgay: parsed.soDiemNgay,
         soLuongVe: parsed.people,
         minBudget: parsed.minBudget,

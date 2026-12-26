@@ -1195,25 +1195,117 @@ registerView("itineraries", async (arg = null) => {
   };
 
   // 1. Tự chọn điểm (Preview only — NO DB write)
-  document.getElementById("btnAutoPick").onclick = async () => {
-    try {
-      const so = prompt("Tổng số điểm đến dịch vụ muốn có trong lịch trình (tự phân bổ cho các ngày đã chọn, mặc định 3):", "3");
-      if (so === null) return;
-      const tongSoDiem = Math.max(1, parseInt(so, 10) || 3);
-      const res = await api("POST", "/api/itineraries/preview/auto-pick", {
-        itinerary: collectHeader(),
-        stops: draftStops,
-        tongSoDiem,
-        ...readSmartOptParams()
-      });
-      draftStops = (res.stops || draftStops).map(sanitizeStopV9);
-      draftQuangDuong = Number(res.quangDuong ?? draftQuangDuong);
-      draftShapeLT = res.shapeLT ?? draftShapeLT;
-      if ((res.added || 0) > 0 || (res.stops || []).length) setDirty(true);
-      switchTab(1);
-      renderDraftTables();
-      showToast(res.message || "Đã gợi ý điểm đến thông minh trên bản nháp.", "ok");
-    } catch (e) { showToast(e.message, "err"); }
+  document.getElementById("btnAutoPick").onclick = () => {
+    const hdr = collectHeader();
+    const soNgay = calcSoNgay(hdr.NgayBD, hdr.NgayKT);
+    const ddCount = (lu.diemDen || []).length || 27;
+    const defaultTotal = Math.min(ddCount, Math.max(soNgay, soNgay * 3));
+    const cats = lu.loaiDDDV || [];
+    const curTransport = document.getElementById("ltTransport")?.value || "car";
+    const curPacing = document.getElementById("ltPacing")?.value || "balanced";
+    const curBudget = Number(document.getElementById("ltMaxBudget")?.value || 0);
+    const curVe = Math.max(1, Number(document.getElementById("addStopVe")?.value || 1));
+    showModal({
+      title: `Tự động chọn điểm & Phân chia lịch trình (${soNgay} ngày: ${hdr.NgayBD || "?"} → ${hdr.NgayKT || "?"})`,
+      bodyHtml: `
+        <div style="font-size:12.5px;color:var(--text-muted);background:#F0F9FF;border:1px solid #BAE6FD;border-radius:8px;padding:8px 11px;margin-bottom:10px">
+          Hệ thống tự động chọn đủ số điểm mong muốn, ưu tiên nhóm bạn chọn, sắp xếp lộ trình ngắn nhất theo giờ mở/đóng cửa và chia đều qua <b>${soNgay} ngày</b> (tối đa ${ddCount} điểm).
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Tổng số điểm đến muốn có *</label>
+            <input id="apTotal" type="number" min="1" max="${ddCount}" value="${defaultTotal}" />
+            <div id="apDistPreview" style="font-size:11.5px;color:var(--teal-600);margin-top:4px;font-weight:600"></div>
+          </div>
+          <div class="field">
+            <label>Số lượng vé mỗi điểm</label>
+            <input id="apVe" type="number" min="1" max="50" value="${curVe}" />
+          </div>
+          <div class="field">
+            <label>Phương tiện di chuyển</label>
+            <select id="apTransport">
+              <option value="car" ${curTransport === "car" ? "selected" : ""}>Ô tô / Xe du lịch (28 km/h)</option>
+              <option value="motorbike" ${curTransport === "motorbike" ? "selected" : ""}>Xe máy linh hoạt (32 km/h)</option>
+              <option value="taxi" ${curTransport === "taxi" ? "selected" : ""}>Taxi / Grab nhanh (34 km/h)</option>
+              <option value="walk" ${curTransport === "walk" ? "selected" : ""}>Đi bộ khám phá (5 km/h)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Nhịp độ tham quan</label>
+            <select id="apPacing">
+              <option value="balanced" ${curPacing === "balanced" ? "selected" : ""}>Cân bằng + Đúng giờ ăn</option>
+              <option value="relaxed" ${curPacing === "relaxed" ? "selected" : ""}>Thư giãn nghỉ dưỡng (+20p)</option>
+              <option value="intensive" ${curPacing === "intensive" ? "selected" : ""}>Khám phá dày đặc (+4p)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Trần ngân sách (đ, 0 = Không giới hạn)</label>
+            <input id="apBudget" type="number" min="0" step="50000" value="${curBudget}" />
+          </div>
+          <div class="field">
+            <label>Ngày bắt đầu / kết thúc lịch trình</label>
+            <input type="text" readonly value="${esc(hdr.NgayBD || "")} → ${esc(hdr.NgayKT || "")} (${soNgay} ngày)" />
+          </div>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>Ưu tiên nhóm điểm đến (không chọn = đa dạng tất cả nhóm)</label>
+          <div id="apCats" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px">
+            ${cats.map(c => `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;font-weight:600;cursor:pointer"><input type="checkbox" value="${esc(c.MaLoaiDDDV)}" /> ${esc(c.TenLoaiDDDV || c.MaLoaiDDDV)}</label>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;font-size:12.5px">
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="apNoServices" /> Không thuê dịch vụ đi kèm</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="apAutoOptimize" checked /> Tự sắp xếp thứ tự ngắn nhất &amp; chia đều các ngày</label>
+        </div>`,
+      footHtml: `<button class="btn btn-teal" id="apRunBtn">${ico("sparkles", 14)} Tự chọn &amp; Phân chia ngày</button><button class="btn btn-outline" onclick="closeModal()">Hủy</button>`
+    });
+    const totalEl = document.getElementById("apTotal");
+    const prevEl = document.getElementById("apDistPreview");
+    const updPreview = () => {
+      const n = Math.max(1, Math.min(ddCount, parseInt(totalEl.value, 10) || defaultTotal));
+      const base = Math.floor(n / soNgay);
+      const rem = n % soNgay;
+      prevEl.textContent = `Phân bổ tự động: ${n} điểm / ${soNgay} ngày` + (rem ? ` (${rem} ngày ${base + 1} điểm, ${soNgay - rem} ngày ${base} điểm)` : ` (${base} điểm/ngày)`);
+    };
+    totalEl.oninput = updPreview;
+    updPreview();
+    document.getElementById("apRunBtn").onclick = async () => {
+      const tongSoDiem = Math.max(1, Math.min(ddCount, parseInt(totalEl.value, 10) || defaultTotal));
+      const selectedCats = [...document.querySelectorAll("#apCats input:checked")].map(x => x.value);
+      const soLuongVe = Math.max(1, parseInt(document.getElementById("apVe").value, 10) || 1);
+      const transportMode = document.getElementById("apTransport").value;
+      const pacing = document.getElementById("apPacing").value;
+      const maxBudget = Math.max(0, Number(document.getElementById("apBudget").value || 0));
+      const noServices = Boolean(document.getElementById("apNoServices")?.checked);
+      const autoOpt = Boolean(document.getElementById("apAutoOptimize")?.checked);
+      closeModal();
+      try {
+        const res = await api("POST", "/api/itineraries/preview/auto-pick", {
+          itinerary: collectHeader(),
+          stops: draftStops,
+          tongSoDiem,
+          soDiemNgay: Math.max(1, Math.ceil(tongSoDiem / soNgay)),
+          soLuongVe,
+          transportMode,
+          pacing,
+          maxBudget,
+          categories: selectedCats,
+          noServices,
+          autoOptimize: autoOpt,
+          preferMealsInWindow: true,
+          weatherByDate: latestWeatherData?.days || null
+        });
+        draftStops = (res.stops || draftStops).map(sanitizeStopV9);
+        draftQuangDuong = Number(res.quangDuong ?? draftQuangDuong);
+        draftShapeLT = res.shapeLT ?? draftShapeLT;
+        if ((res.added || 0) > 0 || (res.stops || []).length) setDirty(true);
+        switchTab(1);
+        renderDraftTables();
+        const dist = res.dayDistribution || {};
+        const distTxt = Object.entries(dist).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${fmtDateVn(k)}: ${v} điểm`).join(" • ");
+        showToast((res.message || `Đã tự chọn ${draftStops.length} điểm và phân chia cho ${soNgay} ngày.`) + (distTxt ? ` (${distTxt})` : ""), "ok");
+      } catch (e) { showToast(e.message, "err"); }
+    };
   };
 
   // 2. Tối ưu lịch trình (ALNS + Simulated Annealing — PREVIEW ONLY!)

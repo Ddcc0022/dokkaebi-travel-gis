@@ -476,7 +476,10 @@ namespace DokkaebiApp
                     if (best >= 0)
                     {
                         double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
+                        int rawDen = t + PhutDiChuyen(km);
+                        if (rawDen < p[best].Mo) rawDen = p[best].Mo;
+                        int den = Math.Min(Math.Min(rawDen, GioKetThucPhut), Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
+                        if (den < t) den = t;
                         int di = Math.Min(1439, den + p[best].ThoiLuong);
                         if (di < den) di = den;
                         thuTu++;
@@ -1168,12 +1171,13 @@ namespace DokkaebiApp
         }
 
         public static int PreviewAutoPick(SqliteDb db, Dictionary<string, object> draft,
-                                          List<Dictionary<string, object>> stops, int soDiemNgay, int tongSoDiem = 0)
+                                          List<Dictionary<string, object>> stops, int soDiemNgay, int tongSoDiem = 0, string maLoaiUuTien = "")
         {
             DateTime bd = ParseDate(draft != null && draft.ContainsKey("NgayBD") ? draft["NgayBD"] : null, DateTime.Today);
             DateTime kt = ParseDate(draft != null && draft.ContainsKey("NgayKT") ? draft["NgayKT"] : null, bd);
             int soNgay = Math.Max(1, (kt - bd).Days + 1);
-            string uuTien = DictStr(draft, "MaLoaiUuTien");
+            string uuTien = (maLoaiUuTien ?? "").Trim();
+            if (string.IsNullOrEmpty(uuTien) && draft != null) uuTien = DictStr(draft, "MaLoaiUuTien");
             double hLat = StartLat;
             double hLng = StartLng;
 
@@ -1212,26 +1216,35 @@ namespace DokkaebiApp
             int nextTT = stops.Count == 0 ? 0 : stops.Max(s => IntVal(s.ContainsKey("ThuTu") ? s["ThuTu"] : 0, 0));
             HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int added = 0;
+            // Pass 1: Strictly prioritize requested category (uuTien) if provided
+            if (!string.IsNullOrEmpty(uuTien))
+            {
+                foreach (var c in cands.Where(c => string.Equals(c.Loai, uuTien, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (added >= can) break;
+                    if (!used.Add(c.Ma)) continue;
+                    nextTT++;
+                    stops.Add(new Dictionary<string, object> { { "MaDDDV", c.Ma }, { "ThuTu", nextTT }, { "SoLuongVeDDDV", 1 } });
+                    added++;
+                }
+            }
+            // Pass 2: Round-robin across categories so fallback always fills to requested total
             for (int round = 0; round < 50 && added < can && used.Count < cands.Count; round++)
             {
                 for (int r = 0; r < types.Count && added < can; r++)
                 {
-                    int reps = (r == 0 && !string.IsNullOrEmpty(uuTien)) ? 2 : 1;
-                    for (int k = 0; k < reps && added < can; k++)
+                    var pick = cands.FirstOrDefault(c => !used.Contains(c.Ma) && string.Equals(c.Loai, types[r], StringComparison.OrdinalIgnoreCase));
+                    if (pick != null)
                     {
-                        var pick = cands.FirstOrDefault(c => !used.Contains(c.Ma) && string.Equals(c.Loai, types[r], StringComparison.OrdinalIgnoreCase));
-                        if (pick != null)
+                        used.Add(pick.Ma);
+                        nextTT++;
+                        stops.Add(new Dictionary<string, object>
                         {
-                            used.Add(pick.Ma);
-                            nextTT++;
-                            stops.Add(new Dictionary<string, object>
-                            {
-                                { "MaDDDV", pick.Ma },
-                                { "ThuTu", nextTT },
-                                { "SoLuongVeDDDV", 1 }
-                            });
-                            added++;
-                        }
+                            { "MaDDDV", pick.Ma },
+                            { "ThuTu", nextTT },
+                            { "SoLuongVeDDDV", 1 }
+                        });
+                        added++;
                     }
                 }
             }
@@ -1369,20 +1382,37 @@ namespace DokkaebiApp
                         if (cost < bestCost) { bestCost = cost; best = i; }
                     }
                 }
+                if (best < 0 && ngay < ngayKT)
+                {
+                    // No feasible stop remains on this day -> start fresh next day (keeps balanced distribution)
+                    ngay = ngay.AddDays(1);
+                    t = gioBD;
+                    curLat = hLat;
+                    curLng = hLng;
+                    ngayMoi = true;
+                    placedOnDay = 0;
+                    dayCap = (ngay < ngayKT) ? Math.Max(1, (int)Math.Ceiling((double)conLai / Math.Max(1, (ngayKT - ngay).Days + 1))) : conLai;
+                    continue;
+                }
                 if (best < 0 && ngayMoi)
                 {
+                    double pickKm = double.MaxValue;
                     for (int i = 0; i < p.Count; i++)
                     {
                         if (p[i].Xep) continue;
                         double km = KcDuong(curLat, curLng, p[i].Lat, p[i].Lng);
-                        if (km < bestCost) { bestCost = km; best = i; }
+                        if (km < pickKm) { pickKm = km; best = i; }
                     }
-                    canhBao.AppendLine("  - " + p[best].Ten + ": khung giờ mở cửa không đủ cho thời lượng tham quan.");
+                    if (best >= 0) canhBao.AppendLine("  - " + p[best].Ten + ": khung giờ mở cửa không đủ cho thời lượng tham quan.");
                 }
                 if (best >= 0)
                 {
                     double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                    int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
+                    int rawDen = t + PhutDiChuyen(km);
+                    if (rawDen < p[best].Mo) rawDen = p[best].Mo;
+                    int maxStart = Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong);
+                    bool fitsWindow = (rawDen + p[best].ThoiLuong <= p[best].Dong && rawDen + p[best].ThoiLuong <= GioKetThucPhut);
+                    int den = fitsWindow ? ClampArrivalToWindow(rawDen, p[best].Mo, maxStart) : Math.Min(Math.Min(rawDen, GioKetThucPhut), p[best].Dong);
                     int di = Math.Min(1439, den + p[best].ThoiLuong);
                     if (di < den) di = den;
                     thuTu++;
@@ -1429,7 +1459,10 @@ namespace DokkaebiApp
                     if (best >= 0)
                     {
                         double km = KcDuong(curLat, curLng, p[best].Lat, p[best].Lng);
-                        int den = ClampArrivalToWindow(t + PhutDiChuyen(km), p[best].Mo, Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
+                        int rawDen = t + PhutDiChuyen(km);
+                        if (rawDen < p[best].Mo) rawDen = p[best].Mo;
+                        int den = Math.Min(Math.Min(rawDen, GioKetThucPhut), Math.Max(p[best].Mo, p[best].Dong - p[best].ThoiLuong));
+                        if (den < t) den = t;
                         int di = Math.Min(1439, den + p[best].ThoiLuong);
                         if (di < den) di = den;
                         thuTu++;

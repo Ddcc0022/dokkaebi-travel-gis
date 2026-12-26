@@ -817,28 +817,118 @@ export function optimizeDraftItinerary(header, rawStops, destById, partnerById, 
   const baselineKm = evalSolution(dayBuckets, destById, startLat, startLng, header, opts).totalKm;
   dayBuckets = alnsRefine(dayBuckets, destById, startLat, startLng, header, opts);
 
+  // Phase 3: Guarantee balanced day distribution & non-overlapping chronological schedule
+  // Move overflow stops (violating closing time / curfew) to least-loaded feasible days
+  const allFlat = dayBuckets.flat();
+  if (allFlat.length >= nDays) {
+    const targetMin = Math.floor(allFlat.length / nDays);
+    const targetMax = Math.ceil(allFlat.length / nDays);
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (let d = 0; d < nDays; d++) {
+        const sim = simulateDay(dayBuckets[d], destById, startLat, startLng, dayStartMin, opts);
+        if (sim.violations === 0 && dayBuckets[d].length <= targetMax) continue;
+        for (let p = dayBuckets[d].length - 1; p >= 0; p--) {
+          if (simulateDay(dayBuckets[d], destById, startLat, startLng, dayStartMin, opts).violations === 0 && dayBuckets[d].length <= targetMax) break;
+          const item = dayBuckets[d].splice(p, 1)[0];
+          let placed = false;
+          // Prefer least-loaded day that accepts item with zero violations and stays balanced
+          const dayOrder = dayBuckets.map((b, idx) => idx)
+            .filter((idx) => idx !== d)
+            .sort((a, b) => dayBuckets[a].length - dayBuckets[b].length);
+          for (const td of dayOrder) {
+            if (dayBuckets[td].length >= targetMax && dayBuckets[d].length < targetMin) continue;
+            let bestPos = -1;
+            let bestObj = Infinity;
+            for (let pos = 0; pos <= dayBuckets[td].length; pos++) {
+              const cand = [...dayBuckets[td].slice(0, pos), item, ...dayBuckets[td].slice(pos)];
+              const s2 = simulateDay(cand, destById, startLat, startLng, dayStartMin, opts);
+              if (s2.violations === 0 && s2.objective < bestObj) {
+                bestObj = s2.objective;
+                bestPos = pos;
+              }
+            }
+            if (bestPos >= 0) {
+              dayBuckets[td].splice(bestPos, 0, item);
+              placed = true;
+              moved = true;
+              break;
+            }
+          }
+          if (!placed) dayBuckets[d].splice(p, 0, item);
+        }
+      }
+      // Balance stop counts across days when all days have spare capacity
+      const counts = dayBuckets.map((b) => b.length);
+      const hiDay = counts.indexOf(Math.max(...counts));
+      const loDay = counts.indexOf(Math.min(...counts));
+      if (hiDay >= 0 && loDay >= 0 && counts[hiDay] - counts[loDay] >= 2) {
+        const src = dayBuckets[hiDay];
+        const dst = dayBuckets[loDay];
+        let bestMove = null;
+        for (let p = 0; p < src.length; p++) {
+          const item = src[p];
+          for (let pos = 0; pos <= dst.length; pos++) {
+            const candSrc = [...src.slice(0, p), ...src.slice(p + 1)];
+            const candDst = [...dst.slice(0, pos), item, ...dst.slice(pos)];
+            const sSrc = simulateDay(candSrc, destById, startLat, startLng, dayStartMin, opts);
+            const sDst = simulateDay(candDst, destById, startLat, startLng, dayStartMin, opts);
+            if (sSrc.violations === 0 && sDst.violations === 0) {
+              const obj = sSrc.totalKm + sDst.totalKm;
+              if (!bestMove || obj < bestMove.obj) bestMove = { p, pos, obj, candSrc, candDst };
+            }
+          }
+        }
+        if (bestMove) {
+          dayBuckets[hiDay] = bestMove.candSrc;
+          dayBuckets[loDay] = bestMove.candDst;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
   const ordered = [];
   let seq = 1;
   let totalKm = 0;
   const linePts = [`${roundN(startLng, 4)} ${roundN(startLat, 4)}`];
+  const speedFinal = getEffectiveSpeed(TRANSPORT_SPEEDS[opts.transportMode] || opts.speedKmh || 28);
+  const bufferFinal = toNum(PACING_BUFFERS[opts.pacing] ?? opts.bufferMin, 10);
 
   for (let d = 0; d < nDays; d++) {
     const b = dayBuckets[d];
     if (!b.length) continue;
-    const sim = simulateDay(b, destById, startLat, startLng, dayStartMin, opts);
-    totalKm += sim.totalKm;
-    for (const item of sim.schedule) {
-      const { st, dd, arr, dep, mo, dong, tl } = item;
-      const safeArr = arr + tl <= dong ? arr : Math.min(Math.max(mo, dong - tl), arr);
+    // Simulate per-day with strict chronological monotonic clock (never move arrival backward to overlap previous stop)
+    let curClock = dayStartMin;
+    let curLatF = startLat;
+    let curLngF = startLng;
+    for (let idx = 0; idx < b.length; idx++) {
+      const st = b[idx];
+      const dd = destById[st.MaDDDV];
+      const distLeg = kcDuong(curLatF, curLngF, dd.ViDo, dd.KinhDo);
+      const travelMin = Math.max(4, Math.round((distLeg / speedFinal) * 60));
+      const mo = timeToMin(dd.GioMo, 360);
+      let dong = timeToMin(dd.GioDong, 1320);
+      if (dong <= mo) dong = 1439;
+      const tl = Math.max(15, toNum(dd.ThoiLuongThamQuan, 60));
+      const readyClock = idx === 0 ? curClock + travelMin : curClock + bufferFinal + travelMin;
+      const arr = Math.max(mo, readyClock);
+      const dep = arr + tl;
       if (dep > dong || dep > dayEndMin) {
         warnings.push(`${dd.TenDDDV}: sát/vượt giờ đóng cửa (${dd.GioDong}).`);
       }
+      totalKm += distLeg;
       st.NgayThamQuan = addDaysIso(header.NgayBD, d);
       st.ThuTu = seq++;
-      st.GioDen = minToTime(safeArr);
+      st.GioDen = minToTime(arr);
       ordered.push(st);
       linePts.push(`${roundN(dd.KinhDo, 4)} ${roundN(dd.ViDo, 4)}`);
+      curClock = dep;
+      curLatF = dd.ViDo;
+      curLngF = dd.KinhDo;
     }
+    totalKm += kcDuong(curLatF, curLngF, startLat, startLng);
     linePts.push(`${roundN(startLng, 4)} ${roundN(startLat, 4)}`);
   }
 
@@ -937,17 +1027,21 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
   });
   const matchedPool = cats ? baseEligible.filter((d) => cats.has(d.MaLoaiDDDV)) : baseEligible;
   const fallbackPool = cats ? baseEligible.filter((d) => !cats.has(d.MaLoaiDDDV)) : [];
-  const remainingPool = matchedPool.length >= Math.min(desired, 2) ? [...matchedPool] : [...matchedPool, ...fallbackPool];
+  // Always allow fallback pool to fill up to the requested total (10 points), while giving matched categories priority
+  const remainingPool = cats ? [...matchedPool, ...fallbackPool] : [...matchedPool];
 
   while (existing.length + extra.length < desired && remainingPool.length) {
     const refPoints = [...existing, ...extra].map((x) => destById[x.MaDDDV]).filter(Boolean);
     const cenLat = refPoints.length ? refPoints.reduce((a, b) => a + toNum(b.ViDo, 12.2451), 0) / refPoints.length : 12.2451;
     const cenLng = refPoints.length ? refPoints.reduce((a, b) => a + toNum(b.KinhDo, 109.1943), 0) / refPoints.length : 109.1943;
+    const remainingMatched = cats ? remainingPool.filter((d) => cats.has(d.MaLoaiDDDV)).length : 0;
+    const mustPickMatched = cats && remainingMatched > 0;
 
     let bestIdx = -1;
     let bestUtil = -Infinity;
     for (let i = 0; i < remainingPool.length; i++) {
       const d = remainingPool[i];
+      if (mustPickMatched && cats && !cats.has(d.MaLoaiDDDV)) continue;
       const stopCost = toNum(d.GiaVe, 0) * tickets;
       if (maxBudget > 0 && curSpend + stopCost > maxBudget && (existing.length + extra.length) >= Math.min(2, desired)) {
         continue;
@@ -955,6 +1049,7 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
       const distCen = haversineKm(cenLat, cenLng, toNum(d.ViDo, 12.2451), toNum(d.KinhDo, 109.1943));
       const cCount = catCounts.get(d.MaLoaiDDDV || "") || 0;
       const missingWantedBonus = (cats && cats.has(d.MaLoaiDDDV) && cCount === 0) ? 6.0 : 0;
+      const catPriority = (cats && cats.has(d.MaLoaiDDDV)) ? 8.0 : 0;
       const divBonus = (1 / (1 + cCount)) * (cats && cats.has(d.MaLoaiDDDV) ? 3.2 : 2.0);
       const normName = `${d.TenDDDV || ""} ${d.TenLoaiDDDV || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").toLowerCase();
       const kwBonus = kwText && kwText.split(/\s+/).some((w) => w.length >= 3 && normName.includes(w)) ? 2.2 : 0;
@@ -964,13 +1059,26 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
       } else if (maxBudget > 0) {
         budgetScore = Math.max(0, 1.5 - stopCost / Math.max(100000, maxBudget));
       }
-      const util = missingWantedBonus + divBonus + kwBonus + budgetScore + 1.4 / (1 + distCen * 0.25);
+      const util = catPriority + missingWantedBonus + divBonus + kwBonus + budgetScore + 1.4 / (1 + distCen * 0.25);
       if (util > bestUtil) {
         bestUtil = util;
         bestIdx = i;
       }
     }
-    if (bestIdx < 0) break;
+    if (bestIdx < 0) {
+      // Budget blocked matched items: allow budget-feasible fallback or cheapest remaining
+      if (mustPickMatched) {
+        for (let i = 0; i < remainingPool.length; i++) {
+          const d = remainingPool[i];
+          const stopCost = toNum(d.GiaVe, 0) * tickets;
+          if (cats && cats.has(d.MaLoaiDDDV) && (maxBudget <= 0 || curSpend + stopCost <= maxBudget)) {
+            bestIdx = i;
+            break;
+          }
+        }
+      }
+      if (bestIdx < 0) break;
+    }
     const picked = remainingPool.splice(bestIdx, 1)[0];
     curSpend += toNum(picked.GiaVe, 0) * tickets;
     catCounts.set(picked.MaLoaiDDDV || "", (catCounts.get(picked.MaLoaiDDDV || "") || 0) + 1);
@@ -1056,10 +1164,17 @@ export function autoPickSmartStops(header, rawStops, destById, partnerById, dest
 
   const res = optimizeDraftItinerary(header, combined, destById, partnerById, opts);
   res.added = extra.length;
+  const dayMap = {};
+  for (const it of (res.items || [])) {
+    const dKey = it.NgayThamQuan || "unscheduled";
+    dayMap[dKey] = (dayMap[dKey] || 0) + 1;
+  }
+  res.dayDistribution = dayMap;
+  const daySummary = Object.entries(dayMap).sort(([a],[b]) => a.localeCompare(b)).map(([k, v]) => `${k}: ${v} điểm`).join(" • ");
   if (extra.length > 0) {
-    res.message = `Đã gợi ý thêm ${extra.length} điểm đến (tổng ${combined.length} điểm, phân bổ cho ${nDays} ngày). ${res.message}`;
+    res.message = `Đã gợi ý thêm ${extra.length} điểm đến (tổng ${combined.length} điểm, phân bổ cho ${nDays} ngày${daySummary ? `: ${daySummary}` : ""}). ${res.message}`;
   } else if (combined.length > 0) {
-    res.message = `Lịch trình đã có đủ ${combined.length} điểm đến và đã phân bổ đều cho ${nDays} ngày.`;
+    res.message = `Lịch trình đã có đủ ${combined.length} điểm đến và đã phân bổ cho ${nDays} ngày${daySummary ? ` (${daySummary})` : ""}. ${res.message}`;
   }
   return res;
 }

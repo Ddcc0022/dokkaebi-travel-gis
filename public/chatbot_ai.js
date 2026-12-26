@@ -1045,13 +1045,16 @@
         } else if (parsed.maxBudget > 0) {
           budgetTxt = parsed.budgetMode === "approx" ? `Khoảng ${fmtMoney(parsed.maxBudget)} (${fmtMoney(parsed.minBudget)}–${fmtMoney(parsed.maxBudget)})` : `Tối đa ${fmtMoney(parsed.maxBudget)}`;
         }
-        const desireLine = parsed.desireLabels?.length ? `\n• **Mong muốn ưu tiên**: ${parsed.desireLabels.join(", ")}` : "";
+        let desireLine = parsed.desireLabels?.length ? `\n• **Mong muốn ưu tiên**: ${parsed.desireLabels.join(", ")}` : "";
+        const totalLine = (parsed.tongSoDiem > 0 || parsed.soDiemNgay > 0)
+          ? `\n• **Số điểm & phân bổ**: ${parsed.tongSoDiem > 0 ? `${parsed.tongSoDiem} điểm đến` : `${parsed.soDiemNgay} điểm/ngày`} → chia đều cho **${parsed.days} ngày** (≈ ${Math.ceil((parsed.tongSoDiem || parsed.soDiemNgay * parsed.days) / parsed.days)} điểm/ngày)`
+          : "";
         const exclLine = parsed.excludeLabels?.length ? `\n• **Loại trừ / Tránh**: ${parsed.excludeLabels.join(", ")}` : "";
         const todTxt = parsed.timeOfDay === "afternoon" ? " (chiều)" : parsed.timeOfDay === "evening" ? " (tối)" : "";
         return {
           text: `Tôi đã phân tích từng vế yêu cầu bằng **AI NLU + Tối ưu ALNS**:\n` +
-            `• **Thời gian**: ${parsed.days} ngày${todTxt} (${parsed.NgayBD} → ${parsed.NgayKT})\n` +
-            `• **Số lượng**: ${parsed.people} vé/người • **Phương tiện**: ${modeTxt}\n` +
+            `• **Thời gian**: ${parsed.days} ngày${todTxt} (${parsed.NgayBD} → ${parsed.NgayKT})${totalLine}\n` +
+            `• **Số lượng vé**: ${parsed.people} vé/người • **Phương tiện**: ${modeTxt}\n` +
             `• **Ngân sách**: ${budgetTxt}${desireLine}${exclLine}\n` +
             `Bấm nút bên dưới để AI chọn điểm và dựng sẵn lộ trình ngay!`,
           actions: [

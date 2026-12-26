@@ -3239,8 +3239,10 @@ namespace DokkaebiApp
                 ? TravelAlgorithms.IntVal(body["tongSoDiem"], 0)
                 : ((body.ContainsKey("totalStops") && body["totalStops"] != null) ? TravelAlgorithms.IntVal(body["totalStops"], 0) : 0);
             int perDay = Math.Max(1, TravelAlgorithms.IntVal(body.ContainsKey("soDiemNgay") ? body["soDiemNgay"] : 3, 3));
+            string maLoaiUuTien = S(body, "MaLoaiDDDV");
+            if (string.IsNullOrEmpty(maLoaiUuTien)) maLoaiUuTien = S(body, "MaLoaiUuTien");
 
-            int added = TravelAlgorithms.PreviewAutoPick(_db, draft, stops, perDay, tongSoDiem);
+            int added = TravelAlgorithms.PreviewAutoPick(_db, draft, stops, perDay, tongSoDiem, maLoaiUuTien);
             stops = TravelAlgorithms.EnrichDraftStops(_db, stops);
             double tongKm = 0; string shapeLT = null;
             if (stops.Count > 0)

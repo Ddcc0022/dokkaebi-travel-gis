@@ -82,6 +82,7 @@ const PROMPT_EXTRACT_SCHEMA = {
   properties: {
     days: { type: "integer", description: "Số ngày tham quan (1-7). Mặc định 2 nếu không nêu." },
     people: { type: "integer", description: "Số người/vé (1-50). Mặc định 1 nếu không nêu." },
+    tongSoDiem: { type: "integer", description: "Tổng số điểm đến người dùng muốn có trong lịch trình (1-27). Ví dụ '10 điểm', '10 lịch trình', '10 điểm đến' => 10. Mặc định 0 nếu người dùng không nêu rõ tổng số điểm." },
     minBudget: { type: "number", description: "Ngân sách tối thiểu tính bằng VND (0 nếu không giới hạn)." },
     maxBudget: { type: "number", description: "Ngân sách tối đa tính bằng VND (0 nếu không giới hạn)." },
     categories: {
@@ -116,6 +117,7 @@ const PROMPT_EXTRACT_SCHEMA = {
   required: [
     "days",
     "people",
+    "tongSoDiem",
     "minBudget",
     "maxBudget",
     "categories",
@@ -624,6 +626,7 @@ export async function runHybridGeminiAssist(db, sess, body = {}) {
     systemInstruction =
       "Bạn là bộ trích xuất tham số du lịch Nha Trang cho Dokkaebi Travel. " +
       "Chuyển câu mô tả tự nhiên của người dùng thành JSON đúng schema. " +
+      "Nếu người dùng nêu tổng số địa điểm/lịch trình/chặng muốn đi (vd '10 điểm', '10 lịch trình', '8 địa điểm') hãy điền tongSoDiem chính xác. " +
       "Chỉ dùng mã nhóm điểm đến: AT (Ẩm thực), BD (Biển đảo), TB (Tắm bùn/Spa), DT (Văn hóa/Di tích), GT (Vui chơi giải trí), MS (Mua sắm).";
     promptText = `Yêu cầu lập lịch trình: "${query}"`;
   } else {
